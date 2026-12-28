@@ -1,0 +1,9 @@
+/music/*
+!/music/.gitkeep
+*.mp3
+*.ogg
+*.wav
+*.m4a
+*.aac
+*.flac
+*.opus
