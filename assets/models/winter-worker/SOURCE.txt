@@ -1,0 +1,4 @@
+WinterKeeper.glb — NYTREE winter worker, customised model and animation rig.
+Base character and clothing: https://github.com/NoLimitNexus/game-models (CC0).
+Animation clips: Kay Lousberg, KayKit Character Animations (CC0 1.0).
+See kaykit-character-animations.txt for the original notice.
