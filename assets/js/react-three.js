@@ -17,7 +17,7 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const rand = (a, b) => a + Math.random() * (b - a);
 const smoothstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 const routeBaseZ = 3.75;
-const workerShovelScale = .82;
+const workerShovelScale = .741;
 const bladeHalfWidth = .36;
 const lipSamples = [-bladeHalfWidth, 0, bladeHalfWidth];
 // One restrained night palette; all direct and particle lights share sources.
@@ -66,14 +66,17 @@ function makeShovelBlade() {
 }
 
 
-const strokeDuration=3.48;
+const strokeDuration=3.48, recoveryTime=3.8;
 const throwStart=.667,throwEnd=.755;
 const routeZ=x=>routeBaseZ+.13*Math.sin(x*.19);
 const heading=(x,direction)=>Math.atan2(direction,direction*.13*.19*Math.cos(x*.19));
 function sampleWorkerMotion(t,range,out={}) {
   const length=range*2,strokes=Math.ceil(length/.78),step=length/strokes,clearDuration=strokes*strokeDuration;
-  const turnDuration=2.4,returnDuration=length/.76+.9,cycleDuration=clearDuration+turnDuration*2+returnDuration;
-  const lap=Math.floor(t/cycleDuration),phase=t-lap*cycleDuration;
+  const turnDuration=2.4,returnDuration=length/.76+.9,cycleDuration=clearDuration+turnDuration*2+returnDuration+recoveryTime;
+  // The hare crosses between scoops. Only the worker's stride clock stops.
+  const lap=Math.floor(t/cycleDuration),local=t-lap*cycleDuration;
+  const hitStep=clamp(Math.round(strokes*.32),3,6),impact=hitStep*strokeDuration;
+  const chase=local-impact,hold=clamp(chase,0,recoveryTime),phase=chase>=0&&chase<recoveryTime?impact:local-hold;
   const workStride=step*.5,returnStride=length/Math.ceil(length/.554);
   let turnProgress=0,x=-range,speed=0,lift=0,toss=0,direction=1,turn=0,stroke=0,stage='clear',distance=0;
   let yaw=heading(x,1),windup=0,drive=0,cut=0,unload=0,reach=0,index=0;
@@ -117,7 +120,7 @@ function sampleWorkerMotion(t,range,out={}) {
   const stride=clearing?workStride:returnStride,gait=distance/stride;
   const cadence=smoothstep(.018,.36,speed),load=clearing?1-unload:0;
   Object.assign(out,{step,turnProgress,x,z:routeZ(x),yaw,speed,lift,toss,stroke,turn,stage,direction,clearing,
-    passIndex:lap,passStart:lap*cycleDuration,clearDuration,cycleDuration,workStride,returnStride,stride,gait,cadence,
+    chase,impact,hold,hitX:hitStep*step-range,passIndex:lap,passStart:lap*cycleDuration,clearDuration,cycleDuration,workStride,returnStride,stride,gait,cadence,
     drive,cut,windup,reach,load,unload,index});
   return out;
 }
@@ -1374,7 +1377,7 @@ function courtyardSkin(name, material) {
     }
   }
   // Each ring specifies height, half-width, depth centre and half-depth.
-  function loft(b,color,rings,sides=24,blend=null){
+  function loft(b,color,rings,sides=24,blend=null,shape=null){
     // Interpolate in height rather than radius to keep a narrow neck stable.
     if(sides>=20){
       const dense=[];
@@ -1387,11 +1390,14 @@ function courtyardSkin(name, material) {
       rings=dense.concat([rings.at(-1)]);
     }
     const start=xyz.length/3;
-    for(const [y,w,z,d,x=0] of rings){
+    for(const ring of rings){
+      const [y,w,z,d,x=0]=ring;
       for(let j=0;j<sides;j++){
         const a=j*2*Math.PI/sides,front=Math.cos(a);
         const tint=typeof color==='function'?color(y,front,j):color;
-        vertex(b,x+Math.sin(a)*w,y,z+front*d,tint,blend?blend(y):1);
+        const vx=x+Math.sin(a)*w;
+        if(shape)shape(vertex,ring,vx,front);
+        else vertex(b,vx,y,z+front*d,tint,blend?blend(y):1);
       }
     }
     stitch(start,rings.length-1,sides);
@@ -1714,6 +1720,197 @@ function courtyardSkin(name, material) {
     }
     stitch(base,sections.length-1,sides);
   }
+  // The continuous dorsal contour doubles as the weight map for the spine.
+  function hareBody(rig,head,tail){
+    const {pelvis,spine,chest,neck}=rig;
+    const profile=[
+      // Height, half width, centre, depth, white bib.
+      [.014,0,-.077,0,0],[.034,.095,-.082,.108,.13],[.083,.157,-.085,.169,.37],
+      [.153,.182,-.082,.213,.56],[.218,.174,-.052,.216,.61],[.273,.156,-.009,.193,.65],
+      [.315,.139,.029,.16,.63],[.344,.121,.052,.132,.72],[.361,.12,.075,.137,.86],
+      [.386,.142,.093,.162,.91],[.417,.165,.108,.174,.75],[.452,.17,.114,.169,.54],
+      [.493,.163,.114,.166,.35],[.539,.148,.104,.153,.04],[.58,.129,.091,.13,0],
+      [.613,.09,.078,.099,0],[.634,.043,.074,.054,0],[.64,0,.074,0,0]
+    ];
+    const base=xyz.length/3,cols=40,rows=(profile.length-1)*3;
+    // Only the coat changes volume. The load-bearing hip frame remains orthonormal.
+    rig.flank=joint('flank',[0,.163,-.071],pelvis);
+    rig.waist=joint('waist',[0,.216,-.042],spine);
+    const axis=[rig.flank,rig.waist,chest,neck,head];
+    const grey=new THREE.Color(0xd9e1eb),milk=new THREE.Color(0xfff9ed),color=new THREE.Color();
+    const ring=[];
+    for(let i=0;i<=rows;i++){
+      const n=Math.min(profile.length-2,Math.floor(i/3)),t=i/3-n;
+      const a=profile[Math.max(n-1,0)],b=profile[n],c=profile[n+1],d=profile[Math.min(n+2,profile.length-1)];
+      for(let j=0;j<5;j++){
+        ring[j]=b[j]+(c[j]-b[j])*t*t*(3-2*t)+.5*t*(1-t)*((1-t)*(c[j]-a[j])-t*(d[j]-b[j]));
+      }
+      const [y,w,z,r,bib]=ring;
+      const link=y<.192?0:y<.274?1:y<.337?2:3;
+      const mix=link===0?smoothstep(.116,.192,y):link===1?smoothstep(.192,.274,y):
+        link===2?smoothstep(.274,.337,y):smoothstep(.337,.411,y);
+      const cheek=Math.exp(-(((y-.42)/.043)**2));
+      for(let k=0;k<cols;k++){
+        const angle=k*2*Math.PI/cols,s=Math.sin(angle),f=Math.cos(angle);
+        const mask=smoothstep(1-bib,1.22-bib,f+.022*Math.sin(8*angle+147*y));
+        color.copy(grey).lerp(milk,mask).multiplyScalar(1-.12*cheek*Math.max(0,-f)-.09*(1-smoothstep(.04,.18,y)));
+        const x=w*s*(1+.074*cheek*Math.max(0,f));
+        vertex(axis[link+1],x,y,z+r*f+.013*cheek*Math.max(f,0)**3,color.getHex(),mix,axis[link]);
+      }
+    }
+    stitch(base,rows,cols);
+    loft(tail,0xfffcf4,[[.104,0,-.249,0],[.126,.043,-.27,.048],[.171,.073,-.282,.075],
+      [.217,.059,-.29,.061],[.243,.032,-.3,.037],[.256,0,-.308,0]],22);
+  }
+
+  function hareEar(ear,side){
+    const tip=joint('ear-tip'+side,[side*.109,.745,.09],ear);
+    const base=xyz.length/3,cols=32,rows=26;
+    const color=new THREE.Color(),shell=new THREE.Color(0xe4e9f1),rose=new THREE.Color(0xe9a29e);
+    for(let j=0;j<=rows;j++){
+      const u=j/rows,shape=Math.sin(Math.PI*u)**.52;
+      const w=(.047+.017*u)*shape,d=(.041-.018*u)*shape;
+      for(let k=0;k<cols;k++){
+        const a=k*2*Math.PI/cols,s=Math.sin(a),f=Math.cos(a);
+        const inner=smoothstep(.61,.87,f)*gesture(u,.105,.23,.8,.944);
+        const x=side*(.067+.084*u-.011*u*u)+w*s;
+        const z=.101+.022*Math.sin(4.5*u)-.053*u*u+d*f-.023*inner;
+        color.copy(shell).lerp(rose,inner).multiplyScalar(1-.18*inner*shape-.15*smoothstep(.82,.99,u));
+        vertex(tip,x,.561+.369*u,z,color.getHex(),smoothstep(.29,.72,u),ear);
+      }
+    }
+    stitch(base,rows,cols);
+    return tip;
+  }
+
+  // A single tapered sole with four soft toe ridges, weighted through the ball of the foot.
+  function hindFoot(paw,side,length,w){
+    const {x,y,z}=paw.rest;
+    const toes=joint('hind-toes'+side,[x,y,z+.69*length],paw);
+    const base=xyz.length/3,cols=36,rows=23;
+    for(let j=0;j<=rows;j++){
+      const u=j/rows,shape=Math.sin(Math.PI*u)**.53;
+      for(let k=0;k<cols;k++){
+        const angle=k*2*Math.PI/cols,s=-Math.sin(angle),f=Math.cos(angle);
+        const spread=s*shape;
+        const groove=(.5+.5*Math.cos(4*Math.PI*spread))**4*gesture(u,.59,.79,.92,1)
+          *smoothstep(.05,.58,f)*(1-smoothstep(.63,.82,Math.abs(spread)));
+        const xx=x+w*shape*(.92+.19*u)*s;
+        const yy=y+shape*(f>0?.052*f*(1-.28*u)-.009*groove:-.041*(-f)**.63);
+        const zz=z+length*(2.08*u-.67-.022*groove);
+        const tint=groove>.48?0xebe4de:f<-.67?0xe2dbdc:0xfff9ef;
+        vertex(toes,xx,yy,zz,tint,smoothstep(.53,.86,u),paw);
+      }
+    }
+    stitch(base,rows,cols);
+    return toes;
+  }
+
+  // Bind in a straight pose. Neighbouring joints share the skin at each flexion.
+  function woodlandLeg(fox,rear,side,coat,rig){
+    const tag=(rear?'hind':'fore')+side;
+    const x=side*(rear?.138:.098),y=rear?.235:fox?.425:.316,z=rear?-.113:.086;
+    const thigh=rear?(fox?.223:.188):(fox?.186:.149);
+    const shin=rear?(fox?.228:.192):(fox?.202:.159);
+    const heel=rear?(fox?.133:.113):.078;
+    const owner=fox?root:rear?rig.pelvis:rig.chest;
+    const top=joint(tag,[x,y,z],owner);
+    const bend=joint((rear?'knee':'elbow')+tag,[x,y-thigh,z],top);
+    const ankle=joint((rear?'hock':'wrist')+tag,[x,y-thigh-shin,z],bend);
+    const sole=y-thigh-shin-heel;
+    const paw=joint('paw'+tag,[x,sole,z],ankle);
+    const width=rear?(fox?.095:.103):.061;
+    const sock=fox?0x603126:0xe9edf2,palm=fox?0x39232a:0xf8f2e7;
+    const fore=!fox&&!rear;
+    const toes=fore?joint('fore-toes'+side,[x,sole-.049,z],paw):null;
+    const base=xyz.length/3,sides=fox?16:fore?32:24;
+    const rings=fox?[[-.42,0],[-.34,.62],[-.14,.91],[.07,1],[.31,1.02],[.57,.96],[.78,.78],[.91,.68],
+      [1,.63],[1.13,.65],[1.26,.66],[1.48,.57],[1.76,.46],[1.89,.43],[2,.45],
+      [2.16,.41],[2.51,.39],[2.85,.41],[3,.44],[3.14,.29],[3.21,0]]:
+      [[-.53,0],[-.49,.34],[-.42,.56],[-.29,.79],[-.14,.916],[.015,.989],[.16,1.02],
+       [.29,1.025],[.43,1.01],[.56,.95],[.68,.862],[.79,.774],[.91,.73],[1,.712],
+       [1.1,.705],[1.23,.66],[1.4,.609],[1.62,.525],[1.82,.474],[1.94,.459],[2,.45],
+       [2.13,.418],[2.31,.397]];
+    // Front toes continue the same skin along the bind axis, without a separate heel.
+    if(fore)rings.push([2.5,.4],[2.7,.415],[2.84,.44],[3,.49],[3.16,.54],[3.32,.573],
+      [3.5,.61],[3.66,.625],[3.8,.625],[3.93,.607],[4.05,.55],[4.15,.42],[4.22,.28],[4.27,0]);
+    else if(!fox)rings.push([2.55,.37],[2.81,.351],[3,.32],[3.09,.21],[3.15,0]);
+    const haunch=rear&&!fox?joint('haunch'+side,[x,y,z],top):top;
+    const joints=[haunch,bend,ankle,paw];
+    // Hold the section through deeply folded knees and hocks.
+    const rolls=fox?null:[
+      joint('fold-'+bend.name,[x,y-thigh,z],top),
+      joint('fold-'+ankle.name,[x,y-thigh-shin,z],bend)
+    ];
+    for(let i=rings.length-1;i>=0;i--){
+      const [u,r]=rings[i];
+      const d=u<1?u*thigh:u<2?thigh+(u-1)*shin:thigh+shin+(u-2)*heel;
+      const j=clamp(Math.round(u),1,3);
+      const mix=fore&&j===3?smoothstep(2.56,3.44,u):smoothstep(j-.23,j+.23,u);
+      const tint=u<1.38?coat:u<1.9?(fox?0xa64c26:coat):u<2.76?sock:palm;
+      const radius=width*r*(rear?1:1+.28*smoothstep(.71,1.83,u));
+      for(let k=0;k<sides;k++){
+        const angle=k*2*Math.PI/sides;
+        const depth=radius*(rear?1.39-.3*smoothstep(.48,1.54,u):fore?1.13-.33*smoothstep(2.65,3.53,u):1.13);
+        const lateral=Math.sin(angle),front=Math.cos(angle);
+        const outer=side*lateral;
+        const vx=x+lateral*radius*(fox?1:rear?1.02:.93);
+        const vz=z+front*depth*(fox?1:rear?1.07-.14*smoothstep(.35,1.3,u):1);
+        if(fore&&u>=3.5){
+          const groove=(.5+.5*Math.cos(4*Math.PI*lateral))**4*gesture(u,3.5,3.91,4.14,4.27)
+            *smoothstep(.15,.55,front)*(1-smoothstep(.63,.82,Math.abs(lateral)));
+          const profile=front<0?-((-front)**.71):front;
+          vertex(toes,vx,y-d,z+profile*depth-.005*groove,groove>.48?0xebe4de:palm,
+            smoothstep(3.5,3.85,u),paw);
+        }else if(!fox&&u<.57){
+          // Blend the upper limb into the moving pelvis or rib cage.
+          const pull=.032*(1-smoothstep(-.48,.32,u));
+          const influence=smoothstep(-.56,.31,u+.19*outer);
+          vertex(haunch,vx-pull*side,y-d,vz,tint,influence,owner);
+        }else if(!fox&&j<=2){
+          const bone=u<j?joints[j-1]:joints[j];
+          const span=j===1?.37:.27;
+          vertex(rolls[j-1],vx,y-d,vz,tint,1-smoothstep(0,span,Math.abs(u-j)),bone);
+        }else vertex(joints[j],vx,y-d,vz,tint,mix,joints[j-1]);
+      }
+    }
+    stitch(base,rings.length-1,sides);
+    // Only the hind feet and fox paws need a separate sole.
+    const length=rear&&!fox?.118:rear?.092:.074,w=rear?(fox?.062:.054):fox?.052:.048;
+    const leg={top,bend,ankle,paw,thigh,shin,heel,rear,side,x,y,z,length,planted:false};
+    if(!fox){
+      leg.toes=toes??hindFoot(paw,side,length,w);
+      leg.rolls=rolls;
+      if(rear)leg.haunch=haunch;
+      leg.anchor=new THREE.Vector3();
+      leg.counter=new THREE.Quaternion();
+      return leg;
+    }
+    oval(paw,palm,x,sole,z+length*.28,w,.042,length,16);
+    oval(paw,fox?0x34212a:0xc2babb,x,sole-.029,z+length*.21,w*.61,.014,length*.51,10);
+    for(let k=-1;k<=1;k++){
+      const tx=x+k*w*.55,tz=z+length*(1.03-.09*Math.abs(k));
+      oval(paw,fox?0x42282a:0xfff9ef,tx,sole-.009,tz,w*.435,.032,length*.41,11);
+      oval(paw,fox?0x211c23:0xd9c4bd,tx,sole-.032,tz,w*.29,.011,length*.25,8);
+    }
+    return leg;
+  }
+  function foxBrush(baseBone,coat,cream){
+    const links=[baseBone],pivot=baseBone.rest;
+    for(let i=1;i<4;i++)links.push(joint('brush'+i,[pivot.x,pivot.y,pivot.z-.29*i],links[i-1]));
+    const begin=xyz.length/3;
+    for(let j=0;j<=32;j++){
+      const t=j/32,u=t*4,i=clamp(Math.round(u),1,3);
+      const radius=.145*Math.pow(Math.sin(Math.PI*t),.59)*(.77+.3*Math.sin(t*4.05));
+      for(let k=0;k<16;k++){
+        const a=k*Math.PI/8,r=radius*(1+.033*Math.sin(5*a+8*t));
+        vertex(links[i],pivot.x+r*Math.cos(a),pivot.y-r*Math.sin(a),pivot.z-u*.29,
+          t>.68+.042*Math.cos(5*a)?cream:coat,smoothstep(i-.46,i+.46,u),links[i-1]);
+      }
+    }
+    stitch(begin,32,16);
+    return links;
+  }
   function finish(sculpt){
     const g=new THREE.BufferGeometry();
     g.setAttribute('position',new THREE.Float32BufferAttribute(xyz,3));
@@ -1730,52 +1927,43 @@ function courtyardSkin(name, material) {
     mesh.boundingSphere.radius+=.42;
     return mesh;
   }
-  return {root,oval,path,loft,joint,finish,foxMask,eye,forepaw,cupPaw};
+  return {root,oval,path,loft,joint,finish,foxMask,eye,forepaw,cupPaw,woodlandLeg,foxBrush,hareBody,hareEar};
 }
 
 function makeWoodlandGuest(material,fox){
-  const {root,oval,loft,path,joint,finish,foxMask}=courtyardSkin(fox?'winter-fox':'mountain-hare',material);
+  const {root,oval,loft,path,joint,finish,foxMask,woodlandLeg,foxBrush,hareBody,hareEar}=
+    courtyardSkin(fox?'winter-fox':'mountain-hare',material);
   const coat=fox?0xe86a28:0xd9e1eb,cream=0xfff1d8,ink=0x291e27;
   const h=fox?.70:.47;
-  const head=joint('head',[0,h-.065,.11],root);
-  const tail=joint('tail',[.06,.14,-.18],root);
-  const ears=[],eyes=[];
+  const body=joint('spine',[0,fox?.31:.21,0],root);
+  let rig=null;
+  if(!fox){
+    const pelvis=joint('pelvis',[0,.189,-.092],body);
+    const chest=joint('rib-cage',[0,.276,.041],body);
+    const neck=joint('neck',[0,.348,.084],chest);
+    rig={pelvis,spine:body,chest,neck,tips:[]};
+  }
+  const head=joint('head',[0,h-.065,.11],rig?.neck??body);
+  const tail=joint('tail',fox?[.06,.14,-.18]:[0,.154,-.245],rig?.pelvis??root);
+  const ears=[],eyes=[],legs=[],brush=fox?foxBrush(tail,coat,cream):null;
   if(fox){
-    loft(root,coat,[[0,.11,-.06,.11],[.08,.241,-.056,.26],[.26,.205,-.07,.23],
+    loft(body,coat,[[0,.09,-.06,.106],[.08,.205,-.061,.191],[.26,.179,-.05,.182],
       [.48,.158,.046,.16],[.60,.14,.088,.14],[.68,0,.1,0]],20);
-    loft(root,cream,[[.20,0,.16,0],[.40,.112,.166,.064],[.51,.151,.16,.099],[.58,.147,.175,.094],[.65,.098,.125,.061],[.69,0,.11,0]],24);
-    path(tail,u=>u>.61?cream:coat,[[.06,.14,-.18],[.25,.134,-.24],[.429,.163,-.16],
-      [.53,.21,.019],[.52,.266,.21],[.46,.298,.31],[.39,.33,.365],[.34,.38,.38]],
-      [.071,.098,.132,.143,.112,.083,.045,0],16,30);
+    loft(body,cream,[[.20,0,.16,0],[.40,.112,.166,.064],[.51,.151,.16,.099],[.58,.147,.175,.094],[.65,.098,.125,.061],[.69,0,.11,0]],24);
     foxMask(head,h,coat,cream);
   }else{
-    oval(root,coat,0,.197,-.054,.191,.209,.231,18);
-    oval(root,cream,0,.222,.064,.13,.177,.142,16);
-    oval(tail,0xffffff,-.123,.133,-.258,.092,.084,.093);
-    oval(head,coat,0,h,.12,.17,.164,.174,20);
+    hareBody(rig,head,tail);
   }
   for(const s of [-1,1]){
-    oval(root,coat,.146*s,.141,-.064,.099,.149,.174,14);
-    oval(root,fox?ink:cream,.096*s,.052,.194,.058,.048,.104);
-    loft(root,y=>fox&&y<.24?0x67352a:coat,[
-      [.027,.026,.186,.035,s*.096],[.086,.045,.179,.048,s*.096],[.186,.052,.149,.061,s*.105],
-      [.257,.061,.125,.067,s*.113],[.31,.058,.094,.069,s*.109],[.358,.036,.068,.041,s*.083],
-      [.373,0,.063,0,s*.075]],14);
+    legs.push(woodlandLeg(fox,false,s,coat,rig),woodlandLeg(fox,true,s,coat,rig));
     const ear=joint('ear',[s*.096,h+.077,.096],head);
     ears.push(ear);
     if(fox){
       loft(ear,(y,f)=>y>h+.257?ink:f>.67&&y>h+.112?0x75372c:coat,[[h+.05,.092,.108,.069,s*.11],
         [h+.144,.093,.092,.057,s*.127],[h+.224,.059,.073,.042,s*.153],
         [h+.293,.023,.058,.022,s*.171],[h+.315,0,.056,0,s*.18]],20);
-    }else{
-      for(const inner of [false,true]){
-        const w=inner?.032:.059,d=inner?.012:.044,z=inner?.151:.116;
-        loft(ear,inner?0xedaa9e:coat,[[h+.095,.022,z,.012,.072*s],[h+.215,w,z,d,.094*s],
-          [h+.335,w*.95,z-.023,d,.122*s],[h+.377,w*.79,z-.036,d*.83,.126*s],
-          [h+(inner?.395:.418),w*.48,z-.046,d*.55,.125*s],[h+(inner?.404:.43),0,z-.05,0,.124*s]],20);
-      }
-    }
-    const x=(fox?.09:.083)*s,z=fox?.293:.256,y=h+(fox?.036:.02);
+    }else rig.tips.push(hareEar(ear,s));
+    const x=(fox?.09:.083)*s,z=fox?.293:.254,y=h+(fox?.036:.02);
     const eye=joint('eye',[x,y,z],head);
     const pupil=joint('pupil',[x,y,z+.024],eye);
     const brow=joint('brow',[x,y+.058,z-.017],head);
@@ -1816,7 +2004,7 @@ function makeWoodlandGuest(material,fox){
       const a=.261-.018*j;
       path(head,cream,[[s*.151,h-.033-j*.02,.165],[s*(a-.06),h-.038-j*.024,.144],
         [s*a,h+.009-j*.042,.074]],[.05,.036,0],14,9);
-      path(root,cream,[[s*.054,.49-j*.052,.207],[s*.088,.428-j*.05,.18],
+      path(body,cream,[[s*.054,.49-j*.052,.207],[s*.088,.428-j*.05,.18],
         [s*(.131-j*.026),.398-j*.07,.168]],[.045,.036,0],12,7);
     }
   }
@@ -1835,15 +2023,16 @@ function makeWoodlandGuest(material,fox){
   const mesh=finish(({position,color,skinIndex})=>{
     for(let i=0;i<position.count;i++){
       const bone=skinIndex.getX(i);
-      if(bone!==root.slot&&bone!==head.slot&&bone!==tail.slot)continue;
+      if(bone!==body.slot&&bone!==head.slot&&bone!==tail.slot)continue;
       const y=position.getY(i),z=position.getZ(i);
-      const underChin=bone===root.slot?.31*Math.exp(-((y-h+.16)**2)/.006):0;
+      const underChin=bone===body.slot?.31*Math.exp(-((y-h+.16)**2)/.006):0;
       const shade=1-underChin-.28*(1-smoothstep(0,.14,y))-.13*smoothstep(.04,.31,-z);
       color.setXYZ(i,color.getX(i)*shade,color.getY(i)*shade,color.getZ(i)*(.22+.78*shade));
     }
   });
   mesh.renderOrder=-3;
-  return {mesh,head,tail,ears,eyes,nose,fox};
+  mesh.boundingSphere.radius+=.77;
+  return {mesh,body,head,tail,ears,eyes,nose,fox,legs,brush,rig};
 }
 
 function animateWoodlandGuest(animal,time,watching){
@@ -1858,9 +2047,7 @@ function animateWoodlandGuest(animal,time,watching){
   ears[0].rotation.z=.21*twitch+.065*listen;
   ears[1].rotation.x=-.24*listen-.41*twitch;
   ears[1].rotation.z=fox?-.04:-.16+.07*Math.sin(t*2);
-  tail.rotation.y=fox?.13*Math.sin(t*1.6)+.11*listen:0;
-  tail.rotation.z=fox?.066*Math.sin(t*2.1):.14*sniff;
-  animal.mesh.scale.y=animal.mesh.scale.x*(1+.012*Math.sin(3*t));
+  if(!fox)tail.rotation.z=.14*sniff;
   animal.nose.position.y=animal.nose.rest.y-head.rest.y+.0035*Math.sin(t*13)*(sniff+.34);
   const glance=gesture(t%6.3,.16,.28,1.37,1.64);
   for(let i=0;i<2;i++){
@@ -1878,6 +2065,85 @@ function animateWoodlandGuest(animal,time,watching){
   }
 }
 
+// Timed cubic tracks have a shared velocity at each knot, including the exact crossing.
+function trail(keys){
+  return keys.map(([t,x,z],i)=>{
+    const a=keys[i-1],b=keys[i+1];
+    const speed=a&&b?1/(b[0]-a[0]):0;
+    return {t,x,z,dx:speed?(b[1]-a[1])*speed:0,dz:speed?(b[2]-a[2])*speed:0};
+  });
+}
+function sampleTrail(keys,t,p){
+  let i=1;
+  while(i<keys.length-1&&t>keys[i].t)i++;
+  const a=keys[i-1],b=keys[i],span=b.t-a.t,u=clamp((t-a.t)/span,0,1);
+  const k=u*u*(3-2*u),l=u*(1-u)*(1-u)*span,r=u*u*(u-1)*span;
+  const dx=b.x-a.x,dz=b.z-a.z;
+  p.set(a.x+k*dx+l*a.dx+r*b.dx,0,a.z+k*dz+l*a.dz+r*b.dz);
+  const v=clamp(u,.001,.999),dk=6*v*(1-v)/span,dl=(1-v)*(1-3*v),dr=v*(3*v-2);
+  return Math.atan2(dk*dx+dl*a.dx+dr*b.dx,dk*dz+dl*a.dz+dr*b.dz);
+}
+function turnTo(a,b,u){
+  return a+Math.atan2(Math.sin(b-a),Math.cos(b-a))*u;
+}
+
+function chaseTracks(x,small){
+  const z=routeZ(x),left=small?-3.36:-5.05,right=small?3.29:3.74;
+  const hare=small?[-2.59,.77]:[-7.01,-.29],fox=small?[2.54,.87]:[6.94,-.66];
+  const corner=small?2.45:3.07;
+  const back=[[1.97,right,2.13],[2.94,corner,-.61],[4.19,.95,-3.39],[5.19,-1.85,-3.03]];
+  return [
+    trail([[-7.6,...fox],[-6.43,small?3.35:4.2,small?-.89:.81],[-5.28,2.75,-2.62],
+      [-4.25,-.28,-3.62],[-3.14,-2.95,-2.43],[-2.02,small?-3.15:-3.67,.66],
+      [-.82,small?-2.69:-4.87,3.21],[.35,x-1.42,z+1.04],[.99,x+.45,z+.98],
+      [1.71,(right+x)*.5+.54,3.58],...back.slice(0,3).map(([t,a,b])=>[t+.82,a,b]),
+      [5.95,-.66,-3.94],[6.68,.74,-4.43],[7.54,2.96,-3.13],
+      [8.52,small?3.42:4.24,small?-.94:.35],[9.83,...fox]]),
+    trail([[-2.55,...hare],[-1.54,left,2.17],[-.65,x-1.75,z-.34],[0,x,z+.18],
+      [.62,x+1.98,z+.42],[1.29,(right+x)*.5+1.52,3.54],...back,
+      [6.26,small?-3.34:-3.61,-.57],[7.36,left,.96],[8.6,...hare]])
+  ];
+}
+
+// Two braided leads share one indexed tube mesh. The loop follows the fingers.
+function makeReins(){
+  const geo=new THREE.BufferGeometry(),indices=[];
+  const pos=new THREE.BufferAttribute(new Float32Array(2*13*6*3),3);
+  geo.setAttribute('position',pos.setUsage(THREE.DynamicDrawUsage));
+  for(let n=0;n<2;n++)for(let j=0;j<12;j++)for(let i=0;i<6;i++){
+    const a=(n*13+j)*6,b=a+i,c=a+(i+1)%6;
+    indices.push(b,c,b+6,c,c+6,b+6);
+  }
+  geo.setIndex(indices);
+  const rope=new THREE.Mesh(geo,new THREE.MeshStandardMaterial({color:0xe6a348,roughness:.74,side:THREE.DoubleSide}));
+  rope.frustumCulled=false;
+  rope.name='sled-reins';
+  return rope;
+}
+function bendReins(rope,p,tension,sway=0){
+  const geo=rope.geometry,pos=geo.attributes.position;
+  let index=0;
+  // Each line hangs independently between the rail and the moving hand.
+  for(let n=0;n<2;n++){
+    const z0=n?.23:-.23,dx=p.x+.61,dy=p.y-.438,dz=p.z-z0;
+    const span=Math.max(.001,Math.hypot(dx,dz)),length=Math.hypot(span,dy);
+    const sag=Math.min(.025+.245*(1-tension)+.064*(1-smoothstep(.72,1,length)),
+      .25*(Math.sqrt(.368)+Math.sqrt(Math.max(0,p.y-.07)))**2);
+    const nx=-dz/span,nz=dx/span;
+    for(let i=0;i<=12;i++){
+      const u=i/12,bow=4*u*(1-u),offset=sway*bow;
+      const x=-.61+u*dx+nx*offset,y=.438+u*dy-bow*sag,z=z0+dz*u+nz*offset;
+      const slope=dy-(4-8*u)*sag,inverse=1/Math.hypot(span,slope);
+      for(let k=0;k<6;k++){
+        const r=.015*Math.cos(k*Math.PI/3)*inverse,l=.015*Math.sin(k*Math.PI/3);
+        pos.setXYZ(index++,x-r*slope*dx/span+l*nx,y+r*span,z-r*slope*dz/span+l*nz);
+      }
+    }
+  }
+  pos.needsUpdate=true;
+  geo.computeVertexNormals();
+}
+
 function makeMoomin(material,seated) {
   const {root,oval,path,loft,joint,finish,eye,forepaw,cupPaw}=courtyardSkin(seated?'moomin-on-bench':'moomin-by-snowman',material);
   const coat=0xfffdf6,ink=0x433848,pale=0xce8e95;
@@ -1888,23 +2154,34 @@ function makeMoomin(material,seated) {
   const ears=[],arms=[],feet=[],irises=[],brows=[],fingers=[];
   const eyelids=joint('closed-lids',[0,1.401,.29],head);
   let wrist,freePaw,tea;
-  loft(body,coat,[
-    [.195,0,-.04,0],[.211,.15,-.04,.134],[.253,.258,-.038,.237],
-    [.337,.365,-.032,.329],[.456,.412,-.018,.396],[.59,.423,-.008,.408],
-    [.739,.403,-.019,.382],[.875,.374,-.033,.346],[1.018,.341,-.041,.321],
-    [1.15,.313,-.052,.283],[1.26,.298,-.044,.257],[1.37,.267,-.035,.237],
-    [1.448,.215,-.043,.198],[1.52,.118,-.04,.14],[1.55,0,0,0]
-  ],28,y=>smoothstep(.30,.85,y));
-  // The muzzle, forehead and cheeks form one continuous pear-shaped surface.
   const faceRings=[
-    [.868,0,.345,0],[.878,.106,.334,.137],[.91,.203,.308,.249],
-    [.971,.277,.271,.35],[1.052,.318,.216,.441],[1.13,.321,.168,.48],
-    [1.205,.31,.109,.495],[1.246,.3,.065,.455],[1.285,.296,.032,.388],
     [1.325,.29,.013,.334],[1.369,.281,.003,.319],[1.413,.272,-.004,.308],
     [1.472,.263,-.012,.296],[1.551,.244,-.019,.265],[1.619,.208,-.022,.218],
     [1.672,.143,-.025,.16],[1.701,.078,-.027,.083],[1.712,0,-.028,0]
   ];
-  loft(head,coat,faceRings,40);
+  // One surface from belly to crown. The last two columns trace the chin and
+  // nose independently of the rear arc so the muzzle never protrudes at the nape.
+  const profile=[
+    [.195,0,-.04,0],[.211,.15,-.04,.134],[.253,.258,-.038,.237],
+    [.337,.365,-.032,.329],[.456,.412,-.018,.396],[.59,.423,-.008,.408],
+    [.739,.403,-.019,.382],[.815,.388,-.026,.365],
+    [.868,.375,-.03,.353,.854,.308],[.913,.365,-.032,.346,.871,.309],
+    [.955,.356,-.032,.341,.868,.345],[1.005,.344,-.03,.337,.878,.471],
+    [1.061,.334,-.027,.332,.91,.557],[1.12,.324,-.022,.328,.971,.621],
+    [1.176,.315,-.016,.326,1.052,.657],[1.224,.307,-.009,.326,1.13,.648],
+    [1.262,.301,-.002,.331,1.205,.604],[1.29,.296,.005,.33,1.246,.52],
+    [1.308,.293,.01,.333,1.285,.42],...faceRings
+  ].map(([y,w,z,d,fy=y,fz=z+d])=>[y,w,z,d,0,fy-y,fz-z-d]);
+  loft(head,coat,profile,40,null,(emit,[y,,z,d,,dy,dz],x,front)=>{
+    const f=Math.max(0,front)**2;
+    const h=y+dy*f,depth=z+front*d+dz*f;
+    if(y<.739)emit(body,x,h,depth,coat,smoothstep(.30,.739,y));
+    else{
+      const neck=smoothstep(.739,1.55,y);
+      const jaw=smoothstep(.739,.955,y);
+      emit(head,x,h,depth,coat,THREE.MathUtils.lerp(neck,jaw,smoothstep(-.1,.8,front)));
+    }
+  });
   const face=(x,y)=>{
     let i=1;while(i<faceRings.length-1&&faceRings[i][0]<y)i++;
     const a=faceRings[i-1],b=faceRings[i],u=(y-a[0])/(b[0]-a[0]);
@@ -1991,7 +2268,7 @@ function makeMoomin(material,seated) {
         [.082,.121,.074,.183,s*.198],[.115,.113,.033,.13,s*.193],
         [.178,.117,.015,.114,s*.19],[.277,.136,.009,.132,s*.179],
         [.353,.129,.001,.122,s*.176],[.42,0,-.005,0,s*.17]
-      ],34);
+      ],34,y=>1-smoothstep(.15,.43,y));
     }
   }
   const sign=seated?1:-1;
@@ -2024,6 +2301,33 @@ function makeMoomin(material,seated) {
   });
   mesh.scale.setScalar(seated?.80:.93);
   return {mesh,head,body,tail,gaze,ears,arms,feet,fingers,seated,irises,brows,eyelids,wrist,freePaw,cup,tea,face};
+}
+
+// Share the standing visitor's skin and material, but pose an independent skeleton.
+function makeSledRunner(visitor){
+  const mesh=visitor.mesh.clone(),bones=[];
+  mesh.traverse(child=>{
+    if(child.isBone)bones.push(child);
+  });
+  let index=0;
+  visitor.mesh.traverse(child=>{
+    if(!child.isBone)return;
+    const copy=bones[index++];
+    copy.rest=child.rest;
+    copy.slot=child.slot;
+  });
+  bones.sort((a,b)=>a.slot-b.slot);
+  mesh.skeleton=new THREE.Skeleton(bones,visitor.mesh.skeleton.boneInverses.slice());
+  const runner={...visitor,mesh,running:true};
+  for(const [key,value] of Object.entries(visitor)){
+    if(value?.isBone)runner[key]=bones[value.slot];
+    else if(Array.isArray(value))runner[key]=value.map(b=>bones[b.slot]);
+  }
+  for(const foot of runner.feet){
+    foot.anchor=new THREE.Vector3();
+    foot.rotation.order='YXZ';
+  }
+  return runner;
 }
 
 function makeTeetyWoo(material){
@@ -2109,14 +2413,15 @@ function animateMoomin(g,time,show){
   const p=phase<10.2?phase:(phase-10.2)*.91;
   const second=phase>=10.2;
   const check=seat?gesture(p,1.22,1.64,4.63,5.43):0;
+  if(seat)g.cupUp=check;
   const reach=seat?gesture(p,1.78,2.68,4.14,5.12):0;
   const contact=seat?gesture(p,2.25,2.94,4.01,4.73):0;
   const tip=seat?gesture(p,2.89,3.44,3.68,4.04):0;
   const swallow=seat?gesture(p,3.42,3.56,3.64,3.94):0;
   const relax=seat?gesture(p,4.12,4.58,4.81,5.32):0;
   const lookUp=show*(1-check);
-  const wave=seat?0:gesture(t%8.1,.34,1.29,3.62,4.63);
-  const turn=seat?gesture(p,6.44,7.23,8.16,9.27):gesture(t%8.1,4.98,5.52,6.61,7.32);
+  const wave=seat||g.running?0:gesture(t%8.1,.34,1.29,3.62,4.63);
+  const turn=g.running?0:seat?gesture(p,6.44,7.23,8.16,9.27):gesture(t%8.1,4.98,5.52,6.61,7.32);
   const breath=Math.sin(t*2.04+.33*Math.sin(t*.87));
   const ease=1-.8*contact;
   g.body.scale.y=1+.012*breath*ease;
@@ -2135,10 +2440,10 @@ function animateMoomin(g,time,show){
 
   // Fast glances lead the head. Keep each iris on the curved forehead.
   const glance=gesture(p,5.92,6.08,7.04,7.44)-.73*gesture(p,8.65,8.83,9.39,9.57);
-  const dx=(.015*(seat?-1:1)*glance-.012*wave+.0025*Math.sin(4*t))*(1-check);
-  const dy=.015*lookUp+.005*wave-.011*check+.002*Math.sin(2.94*t);
+  const dx=g.running?g.aimX:(.015*(seat?-1:1)*glance-.012*wave+.0025*Math.sin(4*t))*(1-check);
+  const dy=g.running?g.aimY:.015*lookUp+.005*wave-.011*check+.002*Math.sin(2.94*t);
   const blink=t%11.1;
-  const close=Math.max(gesture(blink,.52,.607,.648,.795),gesture(blink,5.97,6.047,6.09,6.22),
+  const close=Math.max(g.running?g.flinch:0,gesture(blink,.52,.607,.648,.795),gesture(blink,5.97,6.047,6.09,6.22),
     gesture(blink,6.29,6.35,6.38,6.485),gesture(blink,9.67,9.75,9.79,9.94),
     seat?gesture(p,2.87,3.11,3.92,4.18):0);
   const lid=1-.985*close;
@@ -2152,7 +2457,8 @@ function animateMoomin(g,time,show){
     const x=iris.rest.x+dx-s*.0035*check,y=iris.rest.y+dy;
     iris.position.set(x-g.gaze.rest.x,y-g.gaze.rest.y,g.face(x,y)+.035-g.gaze.rest.z);
     const brow=g.brows[j];
-    const lift=.017*lookUp+.012*wave-.014*close+.013*turn*(j?1:.3)+.004*breath;
+    const lift=.017*lookUp+.012*wave-.014*close+.013*turn*(j?1:.3)+.004*breath
+      +(g.running?.014*g.attention-.006*g.effort+s*.25*g.aimX:0);
     brow.position.y=brow.rest.y-g.head.rest.y+lift;
     brow.position.z=brow.rest.z-g.head.rest.z-.58*lift;
     brow.rotation.z=s*(.13*turn-.11*wave+.08*close);
@@ -2184,13 +2490,19 @@ function animateMoomin(g,time,show){
       arm.position.y=arm.rest.y-g.body.rest.y+.016*contact;
     }
     const swing=.087*Math.sin(t*2.63)*ease;
+    g.body.rotation.z+=.009*breath*ease;
+    g.head.rotation.z-=.013*breath*ease;
     g.feet[0].rotation.x=swing;g.feet[1].rotation.x=-swing;
-  }else{
+  }else if(!g.running){
     // The upper arm leads the wave. The wrist follows the elbow and
     // turns back towards the belly as the fingers settle.
     const phase=t*5.36,swing=Math.sin(phase),follow=Math.sin(phase-.49);
+    const lead=gesture(t%8.1,.19,1.05,3.54,4.36);
+    g.body.rotation.y=-.095*lead;
+    g.head.rotation.y+=.072*lead;
+    g.head.rotation.x+=.036*wave*Math.sin(phase*.5-.4);
     const wrist=g.wrist,other=g.freePaw;
-    g.arms[0].rotation.set(-.22+.07*wave,0,.8+wave*(-1.13+.075*swing));
+    g.arms[0].rotation.set(-.22+.07*wave,-.087*lead,.8+lead*(-1.13+.075*swing));
     wrist.parent.rotation.set(.13+.08*wave,0,2.24+wave*(-1.46+.085*swing));
     wrist.rotation.set(.15-.12*wave+.066*wave*follow,-.99+.93*wave,.23+wave*(-.385+.285*follow));
     g.arms[1].rotation.set(-.205-.042*Math.sin(1.61*t)-.18*turn,0,-.8+.048*wave);
@@ -2306,6 +2618,63 @@ function makeTeaSteam(guest){
   }};
 }
 
+// A single snow compression map covers the square. Age only texels touched by a print.
+function makeSnowTracks(){
+  const width=1024,height=512,scale=width/24;
+  const data=new Uint8Array(width*height),active=new Uint32Array(data.length);
+  const texture=new THREE.DataTexture(data,width,height,THREE.RedFormat);
+  texture.minFilter=texture.magFilter=THREE.LinearFilter;
+  texture.needsUpdate=true;
+  let count=0,lastFade=0,lastUpload=0,dirty=false;
+  function stamp(x,z,rx,rz,yaw,weight){
+    const u=width*.5+x*scale,v=(z+5)*scale,r=Math.ceil(scale*Math.max(rx,rz));
+    const a=Math.sin(yaw)/scale,b=Math.cos(yaw)/scale;
+    const left=Math.max(0,Math.floor(u-r)),right=Math.min(width-1,Math.ceil(u+r));
+    const top=Math.max(0,Math.floor(v-r)),bottom=Math.min(height-1,Math.ceil(v+r));
+    for(let i=top;i<=bottom;i++)for(let j=left;j<=right;j++){
+      const dx=((j+.5-u)*b-(i+.5-v)*a)/rx,dz=((j+.5-u)*a+(i+.5-v)*b)/rz;
+      const pressure=1-dx*dx-dz*dz;
+      if(pressure<=0)continue;
+      const k=i*width+j,value=Math.round(weight*Math.min(1,1.55*pressure));
+      if(data[k]>=value)continue;
+      if(!data[k])active[count++]=k;
+      data[k]=value;
+      dirty=true;
+    }
+  }
+  function paw(x,z,yaw,fox){
+    const a=Math.sin(yaw),b=Math.cos(yaw);
+    stamp(x,z,fox?.067:.06,fox?.064:.112,yaw,211);
+    for(let i=-1;i<=1;i++){
+      const lead=(fox?.071:.104)-.018*Math.abs(i);
+      stamp(x+lead*a+.047*i*b,z+lead*b-.047*i*a,.023,.032,yaw,178);
+    }
+  }
+  function upload(t){
+    if(t-lastFade>=.125){
+      const cover=Math.round((t-lastFade)*11);
+      lastFade=t;
+      dirty||=count>0;
+      for(let j=count-1;j>=0;j--){
+        const k=active[j];
+        data[k]=Math.max(0,data[k]-cover);
+        if(!data[k])active[j]=active[--count];
+      }
+    }
+    if(!dirty||t-lastUpload<.056)return;
+    texture.needsUpdate=true;
+    lastUpload=t;
+    dirty=false;
+  }
+  return {texture,stamp,paw,upload};
+}
+
+function strideDistance(actor,position,next,active){
+  const step=Math.hypot(next.x-position.x,next.z-position.z);
+  actor.distance=active&&step<.65?(actor.distance||0)+step:0;
+  return actor.distance;
+}
+
 class WinterScene {
   constructor(host, options) {
     this.host = host; this.options = options; this.motionPaused=!!options.motionPaused;this.staticPoseDirty=true;this.hasRendered=false;this.elapsed=this.motionPaused?4.05:0;this.lastFrameTime=performance.now();this.disposed = false;
@@ -2383,7 +2752,7 @@ vec4 winterEdge(sampler2D sceneColor,vec2 uv) {
       let best=1,hit=0;
       for(let i=0;i<this.portraits.length;i++){
         const guest=this.portraits[i];
-        if(guest===this.tree)continue;
+        if(guest===this.tree||!guest.mesh.parent.visible)continue;
         const {mesh}=guest,animal=i>=TREE_VIEW;
         projected.set(0,animal?.42:i===2?.53:.96,.05).applyMatrix4(mesh.matrixWorld);
         const scale=focal/Math.max(1,projected.distanceTo(this.camera.position));
@@ -2529,6 +2898,8 @@ vec4 winterEdge(sampler2D sceneColor,vec2 uv) {
   makeGround() {
     // One continuous heightfield holds untouched snow; the shovel creates its
     // lowered lane and berms dynamically as the worker crosses it.
+    this.snowTracks=makeSnowTracks();
+    this.visitorShadows={value:Array.from({length:5},()=>new THREE.Vector4())};
     this.soleShadows = {value:[new THREE.Vector3(),new THREE.Vector3()]};
     const terrain = new THREE.PlaneGeometry(58, 66, 232, 264), vertices = terrain.attributes.position;
     // Preserve local contact shading as the snow builds up.
@@ -2599,10 +2970,19 @@ vec4 winterEdge(sampler2D sceneColor,vec2 uv) {
       shader.uniforms.winterAsphaltMap={value:asphaltMap};
       shader.uniforms.winterLanternPools = this.lanternPools;
       shader.uniforms.winterSoles = this.soleShadows;
+      shader.uniforms.visitorShadows=this.visitorShadows;
+      shader.uniforms.packedTracks={value:this.snowTracks.texture};
       shader.vertexShader='attribute float winterCleared; varying float vWinterCleared; varying vec2 vWinterGroundXZ;\n'+shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nvWinterCleared=winterCleared;vWinterGroundXZ=(modelMatrix*vec4(transformed,1.0)).xz;');
       shader.fragmentShader='uniform vec3 winterSoles[2]; uniform sampler2D winterAsphaltMap; varying float vWinterCleared; varying vec2 vWinterGroundXZ;\n'+shader.fragmentShader;
-      shader.vertexShader = 'attribute float windowLight; uniform vec4 winterLanternPools[2]; varying float vWinterLanternWash;\n' + shader.vertexShader
+      shader.vertexShader = 'uniform vec4 visitorShadows[5]; varying float visitorShade; attribute float windowLight; uniform vec4 winterLanternPools[2]; varying float vWinterLanternWash;\n' + shader.vertexShader
         .replace('vWinterGroundXZ=(modelMatrix*vec4(transformed,1.0)).xz;', `vWinterGroundXZ=(modelMatrix*vec4(transformed,1.0)).xz;
+visitorShade=0.0;
+for(int j=0;j<5;j++){
+  vec4 v=visitorShadows[j];
+  vec2 d=(vWinterGroundXZ-v.xy)*v.z;
+  float spot=max(0.0,1.0-dot(d,d));
+  visitorShade+=v.w*spot*spot;
+}
 vWinterLanternWash = windowLight;
 for (int i = 0; i < 2; i++) {
   vec4 pool = winterLanternPools[i];
@@ -2611,7 +2991,7 @@ for (int i = 0; i < 2; i++) {
   vWinterLanternWash += pool.z * extent * extent;
 }
 `);
-      shader.fragmentShader = 'varying float vWinterLanternWash;\n' + shader.fragmentShader
+      shader.fragmentShader = 'uniform sampler2D packedTracks; varying float visitorShade; varying float vWinterLanternWash;\n' + shader.fragmentShader
         .replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
 totalEmissiveRadiance += (diffuseColor.rgb * vec3(1.0,.62,.27)) * vWinterLanternWash *
   (1.0 - .64 * clamp(vWinterCleared,0.0,1.0));
@@ -2626,6 +3006,10 @@ if(winterRoadClear>0.0){
   sampledDiffuseColor.rgb=mix(sampledDiffuseColor.rgb,roadGrain*1.65,winterRoadClear);
 }
 diffuseColor *= sampledDiffuseColor;
+vec2 packedUV=(vWinterGroundXZ+vec2(12.,5.))/vec2(24.,12.);
+float imprint=texture2D(packedTracks,packedUV).r*(1.0-winterRoadClear);
+imprint*=smoothstep(0.,.04,min(min(packedUV.x,1.-packedUV.x),min(packedUV.y,1.-packedUV.y)));
+diffuseColor.rgb*=max(.33,1.0-visitorShade)*(1.-vec3(.39,.31,.22)*imprint);
 if (abs(vWinterGroundXZ.y-3.75)<.95) {
   for (int i=0;i<2;i++) {
     vec2 delta=(vWinterGroundXZ-winterSoles[i].xy)*vec2(3.05,4.1);
@@ -2645,6 +3029,8 @@ float height=roadGrain.g*.004+scrape*.0004;
 vec2 roadSlope=vec2(dFdx(height),dFdy(height));
 vec3 roadNormal=perturbNormalArb(-vViewPosition,winterGroundNormal,roadSlope,faceDirection);
 if(winterRoadClear>0.0)normal=normalize(mix(normal,roadNormal,winterRoadClear));
+vec2 dentSlope=-.018*vec2(dFdx(imprint),dFdy(imprint));
+if(imprint>.001)normal=perturbNormalArb(-vViewPosition,normal,dentSlope,faceDirection);
 #endif`);
     };snowMaterial.customProgramCacheKey=()=> 'nytree-snow-asphalt-lantern-v4';
     const floor=new THREE.Mesh(terrain,snowMaterial);floor.position.y=-.25;floor.receiveShadow=true;floor.renderOrder=10;this.scene.add(floor);this.floor=floor;
@@ -3019,7 +3405,7 @@ vFootprintOpacity=footprintOpacity;`);
       const node=group(...wide,yaw);
       node.userData.courtyard=true;
       const anchor=([x,z])=>new THREE.Vector3(x,this.groundAt(x,z),z);
-      pieces.push({node,wide:anchor(wide),portrait:anchor(portrait),shade});
+      pieces.push({node,yaw,wide:anchor(wide),portrait:anchor(portrait),shade});
       return node;
     };
     const friend=place([-4.65,-1.83],[-3.23,-5.77],.36,[.94,.89,.61]);
@@ -3124,9 +3510,570 @@ vFootprintOpacity=footprintOpacity;`);
     fox.add(this.animals[0].mesh);
     hare.add(this.animals[1].mesh);
     this.guests=[visitor,sitter,rider];
+    this.runner=makeSledRunner(visitor);
+    this.runner.mesh.name='moomin-pulling-sled';
+    this.runner.mesh.visible=false;
+    this.runner.mesh.userData.courtyard=true;
+    this.runner.mesh.renderOrder=-3;
+    this.scene.add(this.runner.mesh);
+    this.sled=sled;
+    this.reins=makeReins();
+    sled.add(this.reins);
+    this.trailPoint=new THREE.Vector3();
+    this.gripPoint=new THREE.Vector3();
+    this.leadPoint=new THREE.Vector3();
+    this.lastSkid=new THREE.Vector3();
+    this.sledBank=0;
 
     for(const guest of this.guests)guest.mesh.renderOrder=-3;
     this.teaSteam=makeTeaSteam(sitter);
+  }
+  poseAnimalLegs(g,cycle,run,hop,jump,time){
+    const {mesh,fox}=g,node=mesh.parent,angle=node.rotation.y;
+    const a=Math.sin(angle),b=Math.cos(angle),scale=mesh.scale.x;
+    const stride=fox?1.31:1.16;
+    const wave=cycle*Math.PI*2;
+    for(const leg of g.legs){
+      const {top,bend,ankle,paw,thigh,shin,heel,side,rear}=leg;
+      // Front feet receive the landing. The hind pair gathers under the belly,
+      // then pushes off together in a hare and a fraction apart in a fox.
+      const lag=rear?(fox?.355:.305):0;
+      const lead=side>0?(fox?.092:rear?.009:.04):0;
+      const phase=(cycle+1-lag-lead)%1;
+      const stance=fox?.246:rear?.238:.205;
+      const airborne=clamp((phase-stance)/(1-stance),0,1);
+      const arc=4*airborne*(1-airborne);
+      const planted=phase<stance&&jump<.012&&run>.55;
+      const sweep=phase<stance?stance*.5-phase:
+        stance*(smoothstep(0,1,airborne)-.5)+(1-stance)*airborne*(1-airborne)*(2*airborne-1);
+      const fold=arc*arc;
+      const extend=rear?gesture(phase,stance,.43,.514,.773):gesture(phase,.56,.78,.845,1);
+      const restZ=rear?(fox?-.077:-.077):(fox?.226:.168);
+      const center=rear?(fox?-.154:-.125):(fox?.196:.156);
+      const reachZ=rear?(fox?-.192:-.23):(fox?.135:.114);
+      // After landing, fold the front paws towards the chest clear of the advancing hocks.
+      const gather=rear||fox?0:gesture(phase,.208,.352,.506,.715);
+      const forward=center+stride*sweep+reachZ*extend+jump*(rear?-.092:.06)+.156*gather;
+      // Pivot around the toe joint at push-off so the toes stay planted as the wrist rises.
+      const fore=!fox&&!rear;
+      const pad=fore?-leg.toes.position.y:0;
+      const roll=fore?.48*run*(1-jump)*gesture(phase,.12,.233,.245,.385):0;
+      const z=THREE.MathUtils.lerp(restZ,forward,run)+(roll?pad*(1-Math.cos(roll)):0);
+      // Keep the planted front pair close together. The hind feet pass outside
+      // them during the gather, then return under the hips in extension.
+      const spread=fox?(rear?.051-.033*run:.012+.022*run*fold):
+        rear?.017+.024*smoothstep(0,.38,run)+run*(
+          .013*smoothstep(.22,1.45,Math.abs(g.bank))-.058*gesture(phase,.25,.48,.60,.78)):
+        .012+run*(-.05+.069*gesture(phase,.335,.54,.73,.975));
+      const x=leg.x+side*spread;
+      const reach=run*(rear?.037:.029)*Math.cos(2*Math.PI*phase);
+      let base=top.position;
+      if(fox){
+        const height=rear?.443:.423;
+        const anchorY=THREE.MathUtils.lerp(leg.y,height+.024*Math.cos(wave+(rear?2:0)),run);
+        const anchorZ=THREE.MathUtils.lerp(rear?leg.z:.174,center,run)+reach+(rear?-.041:.045)*extend*run;
+        base.set(x,anchorY-.018*side*run*g.bank,anchorZ);
+      }else{
+        const mount=top.parent,spine=g.body;
+        // Solve in mesh space, including the sliding shoulder and rolling hips.
+        top.position.set(x,leg.y-mount.rest.y+.44*reach,
+          leg.z-mount.rest.z+.56*reach+run*(rear?.004:.015+.017*gather));
+        base=leg.anchor.copy(top.position).applyQuaternion(mount.quaternion).add(mount.position)
+          .applyQuaternion(spine.quaternion).add(spine.position);
+        leg.counter.multiplyQuaternions(spine.quaternion,mount.quaternion).invert();
+      }
+      const px=node.position.x+scale*(b*base.x+a*z),pz=node.position.z+scale*(-a*base.x+b*z);
+      const ground=this.groundAt(px,pz);
+      const rise=run*(fold*(rear?.169:.096)+.058*gather)*(1-jump)+jump*.084+(roll?pad*Math.sin(roll):0);
+      const terrain=clamp((ground-node.position.y)/scale,-.108,.12);
+      const y=.039+rise+terrain*(1-hop*3)*(1-jump);
+      // Solve in the sagittal plane, with opposite flexion at knee and elbow.
+      // Couple the hare's wrist to the forearm. Solve the two segments as a
+      // single link to the paw pad, then recover the forearm angle from its offset.
+      const curl=fore?run*(1-jump)*gesture(phase,stance,.39,.55,.79):0;
+      const wrist=-.12+.72*curl;
+      const along=fore?shin+heel*Math.cos(wrist):shin,across=fore?heel*Math.sin(wrist):0;
+      const link=fore?Math.hypot(along,across):shin;
+      let heelPitch=rear?-.74+run*(.16-1.48*sweep-.43*fold+(fox?1.22:1.61)*extend)+.32*jump:
+        -.16+run*(-.96*sweep+.62*fold)+.24*jump;
+      const dy=Math.max(.025,base.y-y-(fore?0:heel*Math.cos(heelPitch)));
+      const dz=z-base.z+(fore?0:heel*Math.sin(heelPitch));
+      const d=clamp(Math.hypot(dy,dz),Math.abs(thigh-link)+.001,thigh+link-.001);
+      const line=Math.atan2(-dz,dy),sign=rear?-1:1;
+      const upper=line+sign*Math.acos(clamp((d*d+thigh*thigh-link*link)/(2*d*thigh),-1,1));
+      const lower=line-sign*Math.acos(clamp((d*d+link*link-thigh*thigh)/(2*d*link),-1,1))
+        -(fore?Math.atan2(across,along):0);
+      if(fore)heelPitch=lower+wrist;
+      top.rotation.set(upper,0,0);
+      if(!fox){
+        top.quaternion.premultiply(leg.counter);
+        if(rear)leg.haunch.scale.set(1-.24*run,1,1-.32*run);
+        leg.rolls[0].rotation.x=.5*(lower-upper);
+        leg.rolls[1].rotation.x=.5*(heelPitch-lower);
+        if(rear){
+          const lift=gesture(phase,stance-.03,stance+.04,stance+.12,stance+.29);
+          leg.toes.rotation.x=run*(-.38*lift+.21*extend);
+        }
+      }
+      bend.rotation.x=lower-upper;
+      ankle.rotation.x=heelPitch-lower;
+      if(fore){
+        // Roll off the pad, follow the wrist in flight, then flatten before touchdown.
+        const lift=Math.max(run*gesture(phase,.237,.385,.84,.99),jump);
+        const pitch=clamp(heelPitch+Math.PI*.5+.32*curl-.11*extend,.07,1.34);
+        paw.rotation.x=roll+pitch*lift-Math.PI*.5-heelPitch;
+        leg.toes.rotation.x=-roll+lift*(.12*curl-.08*extend);
+      }else{
+        const toe=run*(arc*(.54-.92*airborne)+extend*(rear?(fox?1.32:2.08):-.07))+jump*(rear?.25:-.14);
+        paw.rotation.x=toe-heelPitch+.48*gather*run;
+      }
+      if(planted&&!leg.planted){
+        const toeZ=(fore?pad*Math.cos(roll):leg.length*.42)*scale;
+        this.snowTracks.paw(px+a*toeZ,pz+b*toeZ,angle,fox);
+        if(rear)this.kickPowder(px,pz,fox?3:5,time);
+      }
+      leg.planted=planted;
+    }
+  }
+
+  runAnimal(g,travel,t,time,startle){
+    const {fox,body,head,tail,mesh,running:run}=g;
+    const cycle=(travel/((fox?1.31:1.16)*mesh.scale.x))%1,wave=cycle*2*Math.PI;
+    const vault=fox?0:clamp((t+.055)/.72,0,1);
+    const jump=4*vault*(1-vault);
+    const launch=fox?.696:.554;
+    const flight=clamp((cycle-launch)/(1-launch),0,1);
+    const air=4*flight*(1-flight);
+    const hop=run*(fox?.105:.171)*air*(1-jump)+.565*jump;
+    const land=gesture(cycle,0,.088,.14,.302);
+    const push=gesture(cycle,.33,.442,.512,.64);
+    const rise=run*(.021*push-.047*land);
+    const pitch=run*(fox?1.02-.11*Math.sin(wave-1.6)+.12*land:
+      .737-.085*Math.sin(wave-1.6)+.035*land)+jump*(vault-.5)*.8;
+    const pivot=body.rest.y;
+    mesh.position.y=hop;
+    mesh.scale.y=mesh.scale.x*(1+.012*Math.sin(3*time)*(1-run));
+    body.position.y=pivot+run*((fox?.452:.329)-pivot)+rise-.032*startle;
+    body.rotation.set(pitch,0,-g.bank*.13,'ZXY');
+    const glance=fox?gesture(t,1.05,1.51,1.91,2.38):gesture(t,.86,1.31,1.7,2.18);
+    head.rotation.order='XYZ';
+    head.rotation.x+=-pitch+run*(.053*Math.sin(wave-.55)-.06)+.097*land*run;
+    const look=run*(g.look||0);
+    head.rotation.y+=.083*g.bank+.61*run*glance+.67*look;
+    for(const {pupil} of g.eyes)pupil.position.x+=.012*look;
+    head.rotation.z+=.11*glance+.087*g.bank;
+    if(fox){
+      tail.position.set(.06*(1-run),.14+run*.302+rise,-.18-.105*run);
+      for(let i=0;i<4;i++){
+        const link=g.brush[i],sway=Math.sin(time*1.72-.47*i);
+        const idle=-(i===0?.97:i===1?1.21:i===2?.94:.54)+sway*.046;
+        const trail=.094*Math.sin(wave-.73*i)-(.06+.044*i)*g.bank;
+        link.rotation.set(THREE.MathUtils.lerp(.09, .084+.086*Math.cos(wave-.64*i),run),
+          THREE.MathUtils.lerp(idle,trail,run),.02*sway,'YXZ');
+      }
+    }else{
+      const {pelvis,chest,neck,tips}=g.rig;
+      const tuck=gesture(cycle,.07,.217,.34,.51);
+      const stretch=gesture(cycle,.51,.73,.836,1);
+      const arch=run*(.126*tuck-.105*stretch-.088*jump);
+      const breath=.011*Math.sin(time*2.78)*(1-run);
+      pelvis.rotation.set(-arch,.066*g.bank,.042*run*Math.sin(wave));
+      // In flight the pelvis trails the ribs and the lumbar line flattens.
+      const lengthen=run*(.73+.27*stretch);
+      pelvis.position.y=-.021-.049*lengthen;
+      pelvis.position.z=-.092+.016*run*(tuck-stretch)+.012*run;
+      g.rig.flank.scale.set(1-.245*run,1-.13*run,1-.35*run);
+      g.rig.waist.scale.set(1-.17*run,1,1-.245*run);
+      chest.rotation.set(arch+breath,-.057*g.bank,-.045*run*Math.sin(wave));
+      chest.position.y=.066+run*(.018+.016*stretch-.013*land);
+      neck.rotation.x=-.26*pitch-.53*arch+.024*Math.sin(time*2.8);
+      head.rotation.x-=neck.rotation.x+chest.rotation.x;
+      tail.position.set(0,-.035-.066*run,-.153+.018*run);
+      tail.scale.setScalar(1-.21*run);
+      tail.rotation.x=.18*run*Math.sin(wave-.71)-.09*land*run;
+      for(let j=0;j<2;j++){
+        const delay=wave-.83-.34*j;
+        tips[j].rotation.x=-.095+.18*run*Math.sin(delay)-.14*jump+.08*Math.sin(2.83*time+.8*j);
+        tips[j].rotation.z=(j?1:-1)*(.054+.07*Math.sin(2.1*time+j))-.071*g.bank;
+      }
+    }
+    for(let j=0;j<2;j++){
+      const twitch=j?g.ears[j].rotation.x:0;
+      const lag=wave-.6-j*.45;
+      g.ears[j].rotation.x=(1-run)*twitch-run*((fox?.36:.85)+.15*Math.sin(lag))
+        +startle*.19+.14*run*land+.09*jump;
+      g.ears[j].rotation.z+=.22*look-.045*g.bank;
+    }
+    this.poseAnimalLegs(g,cycle,run,hop,jump,time);
+    return hop;
+  }
+  playCourtyard(m,time,show){
+    const small=this.courtyardPortrait,t=m.chase;
+    if(this.crossingX!==m.hitX||this.smallTracks!==small){
+      this.crossingX=m.hitX;
+      this.smallTracks=small;
+      this.trails=chaseTracks(m.hitX,small);
+      const x=small?2.42:4.31,z=small?-1.98:-.57;
+      this.arrival=trail([[0,15,2],[2,9.3,1.92],[3.25,6.52,small?-1.26:.79],
+        [4.36,x+1.27,z-.14],[5.6,x,z]]);
+      this.departure=trail([[0,x,z],[1.4,x-.27,z+1.35],[2.65,small?2.74:3.37,2.96],
+        [3.84,1.34,4.76],[5.25,-2.16,4.99],[7.43,-8,3.52],[10,-15,2.41]]);
+      this.fetch=trail([[0,15,2.5],[1.9,8.93,2.14],[3.28,5.67,1.33],[4.35,x+.28,z+1.39],
+        [5,x-.19,z+1.08]]);
+    }
+    const p=this.trailPoint,shadows=this.visitorShadows.value;
+    shadows[4].w=0;
+    for(let i=0;i<2;i++){
+      const g=this.animals[i],keys=this.trails[i],first=keys[0].t,last=keys[keys.length-1].t;
+      const fox=g.fox,node=g.mesh.parent;
+      const wasRunning=g.running;
+      const run=g.running=gesture(t,first,first+.57,last-.63,last);
+      // Average the incoming and outgoing bearings over a short stride.
+      let direction=sampleTrail(keys,t,p);
+      const yaw=fox?-.77:.67;
+      let lead=0;
+      if(run){
+        const q=this.leadPoint;
+        sampleTrail(keys,t-.23,q);
+        const incoming=Math.atan2(p.x-q.x,p.z-q.z);
+        sampleTrail(keys,t+.23,q);
+        const outgoing=Math.atan2(q.x-p.x,q.z-p.z);
+        direction=turnTo(incoming,outgoing,.5);
+        lead=clamp(turnTo(direction,outgoing,1)-direction,-.42,.42);
+      }
+      const startle=gesture(t,first-1,first-.37,first,first+.4);
+      const angle=turnTo(yaw,direction,gesture(t,first-.35,first+.28,last-.31,last+.45));
+      const travel=strideDistance(g,node.position,p,run);
+      const yawRate=turnTo(node.rotation.y,angle,1)-node.rotation.y;
+      const dt=clamp(time-(g.lastTime??time),0,.08);
+      g.lastTime=time;
+      const bank=clamp(yawRate/Math.max(.005,dt),-2,2);
+      const follow=1-Math.exp(-dt*9);
+      g.lean=run?THREE.MathUtils.lerp(g.lean||0,bank,follow):0;
+      g.bank=run*g.lean;
+      g.look=run?THREE.MathUtils.lerp(g.look||0,lead,1-Math.exp(-dt*16)):0;
+      node.rotation.y=angle;
+      node.position.x=p.x;node.position.z=p.z;
+      g.head.rotation.y=THREE.MathUtils.lerp(g.head.rotation.y,fox?-.26:.57,startle);
+      g.head.rotation.y=THREE.MathUtils.lerp(g.head.rotation.y,.09*Math.sin(t*4),run);
+      if(run||wasRunning)node.position.y=this.groundAt(p.x,p.z)-.005;
+      const hop=this.runAnimal(g,travel,t,time,startle);
+      shadows[i].set(p.x,p.z,fox?1.57:2.05,.44/(1+hop*3));
+    }
+    this.guests[0].head.rotation.y+=.36*gesture(t,-3,-1.9,1,2.3);
+    this.guests[0].head.rotation.x+=.23*gesture(t,-3,-1.4,1.1,2.1);
+    this.storyZoom=1.28*gesture(t,-3,-.85,2.28,4.5);
+    const sitter=this.guests[1],look=gesture(t,-.6,.47,1.86,3.8);
+    const cupUp=sitter.cupUp;
+    sitter.head.rotation.y-=.45*look*(1-cupUp);
+    sitter.head.rotation.x+=.21*look*(1-cupUp);
+    this.playSled(m,time,show);
+  }
+
+  playSled(m,time,show){
+    const sled=this.sled,rider=this.guests[2],runner=this.runner,small=this.courtyardPortrait;
+    // On short paths the next pass is also the next arrival.
+    const gap=m.cycleDuration-m.impact-9.16,repeat=gap>24;
+    const age=m.chase-9.16,returning=repeat&&age>=18;
+    const lap=returning?age-18:repeat&&m.passIndex>0?6:m.chase+m.impact;
+    const visit=returning?-1:age*Math.max(1,17.35/gap);
+    const drive=visit-6.74;
+    const incoming=lap<5.6;
+    const p=this.trailPoint,grip=this.gripPoint;
+    let yaw=small?1.52:1.04;
+    if(incoming){
+      const theta=sampleTrail(this.arrival,lap,p);
+      yaw=turnTo(theta+Math.PI/2,yaw,smoothstep(3.92,5.6,lap));
+    }else{
+      const theta=sampleTrail(this.departure,drive,p);
+      yaw=turnTo(yaw,theta+Math.PI/2,smoothstep(-1.14,.86,drive));
+    }
+    const moving=incoming?1-smoothstep(4,5.6,lap):gesture(drive,0,1.34,8.33,10);
+    const gripMix=smoothstep(5.23,5.48,visit),tension=smoothstep(5.56,6.87,visit);
+    const reach=gesture(visit,4.68,5.45,5.67,6.65);
+    const come=gesture(visit,0,.62,4.11,5.04);
+    this.rideClose=gesture(visit,3,4.62,13,15);
+    this.storyZoom+=1.75*gesture(drive,1,3.15,6.85,8.63);
+    sled.visible=drive<9.91;
+    runner.mesh.visible=visit>0&&drive<9.3;
+    const shadows=this.visitorShadows.value;
+    shadows[2].w=shadows[3].w=0;
+    if(this.tracking&&this.guestFocus===rider&&(drive>6||lap<2.1)){
+      this.options.onGuest(false);
+    }
+    if(!sled.visible)return;
+    shadows[2].set(p.x,p.z,1.19,.4);
+    const c=Math.cos(yaw),s=Math.sin(yaw);
+    const front=this.groundAt(p.x-.51*c,p.z+.51*s),rear=this.groundAt(p.x+.51*c,p.z-.51*s);
+    const left=this.groundAt(p.x-.25*s,p.z-.25*c),right=this.groundAt(p.x+.25*s,p.z+.25*c);
+    const lead=sampleTrail(this.departure,drive+.36,this.leadPoint)+Math.PI/2;
+    const turn=incoming?0:clamp(turnTo(yaw,lead,1)-yaw,-.39,.39)*moving;
+    const bank=clamp(Math.atan2(left-right,.5),-.18,.18);
+    this.sledBank+=(bank-this.sledBank)*(1-Math.exp(-14*clamp(time-(this.sledTime??0),0,.1)));
+    this.sledTime=time;
+    const tilt=clamp(Math.atan2(rear-front,1.02),-.22,.22);
+    sled.position.set(p.x,Math.max((front+rear)*.5,(left+right)*.5-.013)-.036,p.z);
+    sled.rotation.set(this.sledBank+.012*moving*Math.sin(time*6),yaw,tilt,'YXZ');
+    const prev=this.lastSkid;
+    const length=Math.hypot(p.x-prev.x,p.z-prev.z);
+    if(moving&&length>.046&&length<.72){
+      const samples=Math.ceil(length/.075),delta=turnTo(prev.y,yaw,1)-prev.y;
+      for(let j=1;j<=samples;j++){
+        const w=j/samples,angle=prev.y+w*delta;
+        const x=prev.x+w*(p.x-prev.x),z=prev.z+w*(p.z-prev.z);
+        for(let side=-1;side<=1;side+=2){
+          this.snowTracks.stamp(x+side*.25*Math.sin(angle),z+side*.25*Math.cos(angle),
+            .084,.041,angle,208);
+        }
+      }
+    }
+    if(!moving||length>.046)prev.set(p.x,yaw,p.z);
+    rider.mesh.rotation.y=-.68*yaw-.19-.49*gesture(visit,3,4.75,6.5,8.5);
+    const brake=incoming?gesture(lap,3.8,4.71,4.97,5.6):0;
+    const tug=gesture(visit,6.48,6.79,6.91,7.44);
+    rider.body.rotation.x+=moving*(.079+.039*Math.sin(time*9.4))+.21*brake-.17*tug;
+    rider.body.rotation.z=.51*turn-.54*this.sledBank;
+    rider.head.rotation.z-=.36*turn+.065*moving*Math.sin(time*6.8);
+    rider.head.rotation.x+=.12*brake-.12*tug;
+    rider.arms[0].rotation.z=.34*moving+.68*Math.abs(turn);
+    rider.arms[1].rotation.z=-.28*moving-.58*Math.abs(turn);
+    rider.head.rotation.y-=.34*gesture(visit,2.6,3.8,5.25,6.6);
+    rider.arms[1].rotation.x-=gesture(visit,2.75,3.41,4.66,5.24)*(1.6+.24*Math.sin(time*12));
+    rider.tail.rotation.y+=.37*moving*Math.sin(time*7);
+    grip.set(-1.145,.261,-.385);
+    if(runner.mesh.visible){
+      const tow=1.55+.21*tension,side=.095+.295*tension;
+      // The runner starts the bend first, with the sled trailing the hand.
+      const towAngle=yaw+.51*turn;
+      const a=Math.cos(towAngle),b=Math.sin(towAngle);
+      const x=p.x-tow*a-side*b,z=p.z+tow*b-side*a;
+      const angle=sampleTrail(this.fetch,visit,p),arrive=smoothstep(3.71,5,visit);
+      p.x+=(x-p.x)*arrive;p.z+=(z-p.z)*arrive;
+      const pace=come+gesture(drive,-.25,.62,8.33,10);
+      const mesh=runner.mesh,scale=mesh.scale.x;
+      const travel=strideDistance(runner,mesh.position,p,pace);
+      const reset=visit<(runner.lastVisit??0)||visit-(runner.lastVisit??0)>.16;
+      runner.lastVisit=visit;
+      const stride=1.27,cycle=travel/(scale*stride),step=cycle*2*Math.PI;
+      const leg=Math.sin(step)*pace,beat=Math.cos(step*2);
+      // Turn towards a fixed grip bearing first. Interpolating a moving bearing
+      // across the +/- pi boundary would flip the whole skeleton in one frame.
+      const approach=smoothstep(3.77,5.04,visit),depart=smoothstep(5.52,6.69,visit);
+      const facing=turnTo(angle,towAngle-Math.PI/2+2.56,approach)-2.56*depart;
+      const pivot=approach+depart;
+      const glance=gesture(drive,.68,1.35,1.87,2.54);
+      const focus=gesture(visit,3.72,4.4,5.6,6.43);
+      const check=gesture(drive,.42,1.03,1.76,2.26);
+      const floor=this.groundAt(p.x,p.z);
+      const bounce=pace*(.034*beat+.028);
+      const ca=Math.cos(facing),sa=Math.sin(facing);
+      shadows[3].set(p.x,p.z,1.54,.48-1.6*bounce);
+      mesh.rotation.y=facing;
+      mesh.position.set(p.x,floor+scale*bounce-.112*reach,p.z);
+      runner.aimX=.016*check+.011*turn-.008*focus;
+      runner.aimY=-.017*focus+.005*check-.004*tug;
+      runner.attention=focus+check;
+      runner.effort=tension*pace;
+      runner.flinch=Math.max(gesture(visit,4.61,4.68,4.72,4.82),gesture(visit,6.5,6.58,6.63,6.76));
+      animateMoomin(runner,time+5.33,0);
+      runner.body.rotation.set(.52*reach+.18*moving+.13*come+.055*tug,
+        -.102*leg+.11*tension,.05*leg-.36*turn);
+      runner.head.rotation.x+=.16*reach-.109*moving+.045*pace*Math.sin(2*step-.4)-.065*glance;
+      runner.head.rotation.y=.56*glance+.087*leg+.42*turn-.18*focus;
+      runner.head.rotation.z=.19*turn-.046*leg+.052*glance;
+      runner.tail.rotation.y=-.83+.28*pace*Math.sin(step-.75)-.33*turn;
+      runner.tail.rotation.z+=.13*pace*Math.sin(step-1.15);
+      for(let i=0;i<2;i++){
+        const sign=i?1:-1,arm=runner.arms[i],hand=i?runner.freePaw:runner.wrist;
+        const pull=i?gripMix:0;
+        // The pad travels backward at ground speed in stance, then swings through.
+        const foot=runner.feet[i],phase=(cycle+.5*i)%1,stance=.38;
+        const u=clamp((phase-stance)/(1-stance),0,1),arc=4*u*(1-u);
+        const travelZ=stride*(stance*.5-phase+smoothstep(0,1,u))*pace;
+        const pitch=arc*arc*pace*(.58-.88*u);
+        const pivotStep=Math.max(0,sign*Math.sin(pivot*4*Math.PI));
+        const lateral=sign*.21*scale,along=(travelZ+.108)*scale;
+        const x=p.x+lateral*ca+along*sa,z=p.z-lateral*sa+along*ca;
+        // Hold the pad in world space through stance and release it during toe-off.
+        const lift=Math.max(arc*arc*pace,pivotStep);
+        const hold=1-smoothstep(.07,.58,lift);
+        const pin=foot.anchor;
+        if(reset||!hold||!foot.locked)pin.set(x,facing,z);
+        foot.locked=hold>0&&(foot.locked||lift<.075);
+        const dx=pin.x-x,dz=pin.z-z;
+        const weight=hold*Math.min(1,.16*scale/Math.max(.001,Math.hypot(dx,dz)));
+        const fx=x+weight*dx,fz=z+weight*dz;
+        const surface=clamp((this.groundAt(fx,fz)-floor)/scale,-.082,.088);
+        const twist=clamp(turnTo(facing,pin.y,1)-facing,-.52,.52)*hold;
+        const roll=pitch+.135*pivotStep;
+        const footZ=.108*Math.cos(roll)-.394*Math.sin(roll);
+        const st=Math.sin(twist),ct=Math.cos(twist);
+        foot.rotation.set(roll,twist,0);
+        foot.position.x=foot.rest.x+weight*(dx*ca-dz*sa)/scale+sign*.03*(1-ct)-footZ*st;
+        foot.position.z=foot.rest.z+travelZ+weight*(dx*sa+dz*ca)/scale+.108-footZ*ct+sign*.03*st;
+        foot.position.y=foot.rest.y+.154*arc*arc*pace+.073*pivotStep-bounce+.112*reach/scale
+          +surface*(1-lift)+.394*(Math.cos(roll)-1)+.108*Math.sin(roll);
+        const planted=lift<.02&&(pace>.52||pivotStep>0);
+        if(planted&&!foot.planted&&!reset){
+          this.snowTracks.stamp(fx,fz,.113,.184,facing+twist,203);
+          this.kickPowder(fx,fz,3,time);
+        }
+        foot.planted=planted;
+        const swing=sign*pace*Math.cos(step+.38);
+        const follow=sign*pace*Math.cos(step-.06);
+        arm.rotation.set(-.73*swing*(1-pull)+.07*pull*leg,pull*1.14,-sign*(1.04-.33*pull+.08*pace));
+        hand.parent.rotation.set(.16-.95*pull-.44*follow*(1-pull),0,-sign*(1.82-.34*pull-.15*swing));
+        hand.rotation.set(.14+.126*follow*(1-pull),sign*.77,-sign*(.17+.083*follow));
+        runner.ears[i].rotation.x=.075*pace*Math.cos(2*step-.76-i*.29)+.16*reach;
+        for(let j=0;j<4;j++){
+          const close=smoothstep(5.11+j*.027,5.39+j*.027,visit);
+          runner.fingers[i*5+j].rotation.x=.24+.055*(3-j)+.064*follow+(i?.88*close:0);
+        }
+      }
+      runner.fingers[4].rotation.set(.08,-.28,.26);
+      runner.fingers[9].rotation.set(.08,.27-.53*gripMix,-.23);
+      // Bend first, close the paw on the loop, then put the runner's weight into the turn.
+      if(reach&&this.motionFrame){
+        const hand=runner.freePaw,f=this.motionFrame;
+        const contact=gesture(visit,4.85,5.25,5.54,6.11);
+        const target=f.gazeWork.copy(grip);
+        sled.localToWorld(target);
+        hand.getWorldQuaternion(f.gazeQ);
+        target.sub(p.set(0,.086,.02).applyQuaternion(f.gazeQ).multiplyScalar(mesh.scale.x));
+        hand.getWorldPosition(p).lerp(target,contact);
+        f.gazeAhead.set(Math.cos(facing),-.42,-Math.sin(facing));
+        this.solveRiggedLimb(runner.arms[1],hand.parent,hand,p,f.gazeAhead);
+        hand.parent.getWorldQuaternion(f.parentQ).invert();
+        hand.quaternion.copy(f.parentQ.multiply(f.gazeQ));
+      }
+      if(gripMix){
+        p.set(0,.086,.02);
+        runner.freePaw.localToWorld(p);
+        sled.worldToLocal(p);
+        grip.lerp(p,gripMix);
+      }
+    }
+    if(gripMix||this.hadGrip!==false){
+      const taut=tension*smoothstep(.64,.86,-grip.x-.61);
+      bendReins(this.reins,grip,taut,gripMix*(.055*turn+.012*moving*Math.sin(8*time)));
+    }
+    this.hadGrip=gripMix>0;
+    if(moving>.18&&time-(this.lastDust??-1)>.108){
+      const side=Math.sin(time*18)>0?1:-1;
+      this.kickPowder(sled.position.x+.51*c+side*.25*s,sled.position.z-.51*s+side*.25*c,3,time);
+    }
+  }
+
+  kickPowder(x,z,count,time){
+    this.lastDust=time;
+    const floor=this.groundAt(x,z),strength=count>8?1.95:.86;
+    // Reserve the first 52 slots for shovel packets, even during the chase.
+    for(let i=52;i<this.snowSprayParticles.length;i++){
+      const f=this.snowSprayParticles[i];
+      if(f.life>0)continue;
+      const a=count*2.4+time;
+      f.origin.set(x+.16*Math.cos(a),floor+.068,z+.17*Math.sin(a));
+      f.v.set(Math.sin(a)*strength,(.55+.58*Math.random())*strength,Math.cos(a)*strength*.75);
+      f.born=time;f.life=f.max=.64;f.chunk=false;f.mass=0;
+      this.sprayActive=true;
+      if(--count===0)break;
+    }
+  }
+
+  playSlip(m,time){
+    const t=m.chase;
+    if(t<0||t>=recoveryTime)return;
+    const root=this.slip,base=this.worker.position;
+    const startle=gesture(t,0,.115,.22,.52);
+    const sink=gesture(t,.105,.585,2.31,3.37);
+    const rock=gesture(t,.48,.78,.9,1.66);
+    const brace=gesture(t,1.27,2.28,2.57,3.45);
+    const transfer=gesture(t,1.08,1.31,1.48,1.81)-gesture(t,1.67,1.89,2.25,2.86);
+    const seated=gesture(t,.37,.59,1.85,2.63);
+    const land=Math.max(0,t-.585);
+    const bounce=Math.exp(-7*land)*Math.sin(17*land);
+    const tilt=.94*gesture(t,.16,.69,1.16,2.47)+.09*startle;
+    if(this.riggedMotion){
+      const f=this.motionFrame,bones=this.riggedBones,tool=this.riggedShovel;
+      const hips=bones.get('hips'),spine=bones.get('spine'),chest=bones.get('chest');
+      const p=this.trailPoint,head=bones.get('head');
+      // Keep the solved two-handed grip in chest space through the recoil.
+      chest.updateWorldMatrix(true,false);
+      f.matrix.copy(chest.matrixWorld).invert();
+      const curl=.19*startle-.34*rock+.21*brace+.11*bounce;
+      spine.rotateX(.55*curl);
+      chest.rotateX(.45*curl);
+      chest.rotateY(.14*startle-.13*seated+.09*brace+.083*transfer);
+      spine.rotateZ(.055*transfer);
+      chest.updateWorldMatrix(true,false);
+      tool.applyMatrix4(f.matrix.premultiply(chest.matrixWorld));
+      // Both arms swing about the line through the shoulders, carrying the shovel.
+      const left=bones.get('upperarml'),right=bones.get('upperarmr');
+      left.getWorldPosition(f.a);
+      right.getWorldPosition(f.b);
+      f.axis.subVectors(f.b,f.a).normalize();
+      const raise=.23*startle+.20*seated+.45*brace+.11*gesture(t,.19,.4,.46,.74);
+      f.delta.setFromAxisAngle(f.axis,raise);
+      tool.position.sub(f.a).applyQuaternion(f.delta).add(f.a);
+      tool.quaternion.premultiply(f.delta);
+      for(let j=0;j<2;j++){
+        const arm=j?right:left;
+        arm.getWorldQuaternion(f.worldQ).premultiply(f.delta);
+        arm.parent.getWorldQuaternion(f.parentQ).invert();
+        arm.quaternion.copy(f.parentQ.multiply(f.worldQ));
+      }
+      const nod=gesture(t,.49,.665,.8,1.2);
+      head.rotateX(.28*rock+.105*seated-.135*startle+.14*nod-.074*brace);
+      head.rotateZ(.09*gesture(t,1.05,1.36,1.72,2.19)*Math.sin(11*t)-.044*transfer);
+      head.rotateX(.092*gesture(t,1.5,1.88,2.07,2.53)-.073*gesture(t,2.25,2.56,2.74,3.25));
+      const squint=gesture(t,.43,.55,.77,.96)+gesture(t,1.23,1.32,1.38,1.5);
+      for(const eye of this.workerAppearance.eyes)eye.scale.y*=1+.17*startle-.91*squint;
+      // Slide the pelvis down first. The shoulders continue back after contact.
+      hips.getWorldPosition(p);
+      const x=p.x+.055*startle-.206*sink+.116*brace;
+      const z=p.z+.047*seated-.019*brace+.044*transfer;
+      const y=THREE.MathUtils.lerp(p.y,this.groundAt(x,z)+.157,sink)+.036*bounce-.022*startle;
+      root.rotation.z=tilt;
+      root.position.set(x,y,z).sub(p.applyQuaternion(root.quaternion));
+      this.visitorShadows.value[4].set(x,z,1.4,.61*seated);
+      // The leading heel slips. Each boot then plants before the hips rise.
+      for(let j=0;j<2;j++){
+        const foot=this.feet[j],u=t-.096*j;
+        const slide=gesture(u,.05,.47,1.13+.43*j,1.77+.43*j);
+        const kick=gesture(u,.15,.46,.58,.97+.13*j);
+        const step=gesture(u-.43*j,1.12,1.39,1.46,1.77);
+        const tx=foot.target.x+(j?.264:.133)*slide;
+        const tz=foot.target.z+(j?.047:-.029)*slide;
+        const lift=(j?.099:.197)*kick+.052*step+.009*slide;
+        // Stay aligned to uneven snow as the heel returns to its footprint.
+        const ground=this.groundAt(tx,tz);
+        const heel=this.groundAt(tx-.09,tz),toe=this.groundAt(tx+.09,tz);
+        const ridge=Math.max(0,(heel+toe)*.5-ground);
+        f.target.set(tx,ground+foot.soleHeight+lift+Math.min(.035,ridge)*sink,tz);
+        f.groundQ.copy(root.quaternion).invert().multiply(foot.bone.getWorldQuaternion(f.q));
+        f.kneeBend.set(1,1.32*sink,(j?.13:-.13)*sink);
+        this.solveRiggedLimb(foot.upper,foot.lower,foot.bone,f.target,f.kneeBend);
+        f.groundNormal.set(heel-toe,.18,this.groundAt(tx,tz-.09)-this.groundAt(tx,tz+.09)).normalize();
+        f.worldQ.setFromUnitVectors(f.up,f.groundNormal);
+        f.worldQ.multiply(f.q.setFromAxisAngle(f.up,foot.yaw)).multiply(foot.flatQ);
+        f.worldQ.slerp(f.groundQ,1-sink);
+        foot.bone.parent.getWorldQuaternion(f.parentQ).invert();
+        foot.bone.quaternion.copy(f.parentQ.multiply(f.worldQ));
+        foot.bone.rotateX(-.36*kick-.115*slide+.13*step);
+        foot.bone.getWorldPosition(p);
+        this.soleShadows.value[j].set(p.x,p.z,.47*(1-smoothstep(0,.1,lift)));
+      }
+    }else{
+      root.rotation.z=tilt+.32*rock;
+      root.position.copy(base).applyQuaternion(root.quaternion).negate().add(base);
+      root.position.x+=.23*sink;
+    }
+    if(t>=.585&&t<.84&&this.impactLap!==m.passIndex){
+      this.impactLap=m.passIndex;
+      this.kickPowder(m.x-.15,m.z+.06,23,time);
+      this.snowTracks.stamp(m.x-.19,m.z+.06,.39,.29,0,182);
+      this.snowTracks.stamp(m.x-.49,m.z+.06,.23,.21,0,156);
+    }
   }
   supportSnowGuest(dt){
     // Sample under each sole. Keep a shallow impression as the snow grows,
@@ -3142,6 +4089,7 @@ vFootprintOpacity=footprintOpacity;`);
     const mix=this.motionPaused||this.staticPoseDirty?1:1-Math.exp(-dt*7);
     mesh.position.y+=(target-mesh.position.y)*mix;
     for(const animal of this.animals){
+      if(animal.running)continue;
       const p=animal.mesh.parent.position;
       const angle=animal.mesh.parent.rotation.y;
       const front=this.groundAt(p.x+.19*Math.sin(angle),p.z+.19*Math.cos(angle));
@@ -3172,8 +4120,10 @@ vFootprintOpacity=footprintOpacity;`);
     };
     const previous=mask.slice();
     mask.fill(0);
-    for(const {node,wide,portrait:small,shade} of this.courtyard){
+    for(const {node,yaw,wide,portrait:small,shade} of this.courtyard){
       const p=node.position.copy(portrait?small:wide);
+      node.rotation.y=yaw;
+      if(node===this.sled||node===this.animals[0].mesh.parent||node===this.animals[1].mesh.parent)continue;
       stamp(p.x,p.z,node.rotation.y,shade);
     }
     for(const x of [-9.2,9.2])stamp(x,.7,0,[.62,.62,.48]);
@@ -4654,7 +5604,9 @@ vWeatherFade=(.25+.75*winterGust)*(.25+.75*sin(snowMotion.y+winterTime*.45)*sin(
   makeWorker() {
     this.routeTimeOffset=0;this.workerMotion={};
     this.worker = new THREE.Group();
-    this.scene.add(this.worker);
+    this.slip=new THREE.Group();
+    this.scene.add(this.slip);
+    this.slip.add(this.worker);
     this.shovelFrame = { left:new THREE.Vector3(), right:new THREE.Vector3(), top:new THREE.Vector3(), bottom:new THREE.Vector3(), x:new THREE.Vector3(), y:new THREE.Vector3(), z:new THREE.Vector3(), q:new THREE.Quaternion(), matrix:new THREE.Matrix4(), shoulder:new THREE.Vector3(), elbow:new THREE.Vector3(), target:new THREE.Vector3(), axis:new THREE.Vector3(), bend:new THREE.Vector3(), tmp:new THREE.Vector3(), upperTarget:new THREE.Vector3(), lowerTarget:new THREE.Vector3(), upperLocal:new THREE.Vector3(), lowerLocal:new THREE.Vector3(), desiredUpperLocal:new THREE.Vector3(), desiredLowerLocal:new THREE.Vector3(), localY:new THREE.Vector3(0,1,0) };
     this.workerTask = this.loadRiggedWorker().then(()=>true).catch(error=>{
       if (this.disposed) return false;
@@ -4740,7 +5692,7 @@ vWeatherFade=(.25+.75*winterGust)*(.25+.75*sin(snowMotion.y+winterTime*.45)*sin(
       add(new THREE.BoxGeometry(.07, .014, .03), metal, 0, -.19, .198, shin);
     });
     // A shaped steel scoop, ferrule, wooden shaft and gripped crossbar.
-    const shovel = new THREE.Group(); this.scene.add(shovel);
+    const shovel = new THREE.Group(); this.slip.add(shovel);
     const shaft = add(new THREE.CylinderGeometry(.024, .03, .92, 12), new THREE.MeshStandardMaterial({ color: 0x99744c, roughness: .65 }), 0, -.43, 0, shovel);
     const ferrule = add(new THREE.CylinderGeometry(.033, .038, .12, 12), metal, 0, -.86, 0, shovel);
     const grip = add(new THREE.CylinderGeometry(.04, .04, .42, 12), glove, 0, 0, 0, shovel); grip.rotation.z = Math.PI / 2;
@@ -4817,7 +5769,7 @@ vWeatherFade=(.25+.75*winterGust)*(.25+.75*sin(snowMotion.y+winterTime*.45)*sin(
 
 
   async loadRiggedWorker() {
-    const loader=new GLTFLoader(),base=new URL('../models/winter-worker/',import.meta.url),body=await loader.loadAsync(new URL('WinterKeeper.glb?v=4c9877931b58',base).href);
+    const loader=new GLTFLoader(),base=new URL('../models/winter-worker/',import.meta.url),body=await loader.loadAsync(new URL('WinterKeeper.glb?v=301b842f5744',base).href);
     if(this.disposed)return;
     const root=body.scene,bones=new Map(),eyes=[];this.finishWorkerMaterials(root);
     const normalize=name=>name.replace(/[ .:/\[\]]/g,'').toLowerCase();
@@ -4827,7 +5779,7 @@ vWeatherFade=(.25+.75*winterGust)*(.25+.75*sin(snowMotion.y+winterTime*.45)*sin(
     this.scarfEnds=['scarf-long','scarf-short'].map(name=>root.getObjectByName(name)).filter(Boolean)
       .map(node=>({node,rest:node.quaternion.clone()}));
     const mittenMat=new THREE.MeshStandardMaterial({color:0x67421c,roughness:.78});
-    const tool = new THREE.Group(); this.scene.add(tool); this.riggedShovel = tool;
+    const tool = new THREE.Group(); this.slip.add(tool); this.riggedShovel = tool;
     this.riggedBones = bones;
     // These are the mitten centers. Hand-slot bones are accessory pivots and
     // can shift away from the animated hands during the tools clip.
@@ -4956,7 +5908,8 @@ vWeatherFade=(.25+.75*winterGust)*(.25+.75*sin(snowMotion.y+winterTime*.45)*sin(
     const drive=motion.drive,windup=motion.windup,brace=windup+.62*motion.lift*motion.load;
     const fill=this.snowScoop.fill;
     const effort=clamp(fill*.90+.1,0,1);
-    const lean=.025+.207*drive+(.058+.052*effort)*windup-.112*motion.toss;
+    const braceDown=gesture(motion.chase,1.55,2.34,2.63,3.45);
+    const lean=.082+.247*drive+(.058+.052*effort)*windup-.112*motion.toss+.18*braceDown;
     state.lean=(state.lean||0)+(lean-(state.lean||0))*(1-Math.exp(-dt*11));
     const bones=this.riggedBones,hips=bones.get('hips'),spine=bones.get('spine'),chest=bones.get('chest');
     const strideRoll=Math.sin(motion.gait*Math.PI*2)*motion.cadence;
@@ -4982,7 +5935,7 @@ vWeatherFade=(.25+.75*winterGust)*(.25+.75*sin(snowMotion.y+winterTime*.45)*sin(
     const bob=motion.cadence*(.5-.5*Math.cos(4*Math.PI*motion.gait));
     this.riggedWorkerRoot.position.set(
       this.rigBasePosition.x+.032*transfer+.042*lead-.026*windup,
-      this.rigBaseY-.046*drive-(.028+.028*effort)*windup-.018*motion.cadence+.018*bob+.003*Math.sin(this.elapsed*2.1),
+      this.rigBaseY-.135*braceDown-.069*drive-(.028+.028*effort)*windup-.018*motion.cadence+.018*bob+.003*Math.sin(this.elapsed*2.1),
       this.rigBasePosition.z+.046*drive-.038*windup+.014*motion.toss);
 
     if(this.workerAppearance){const phase=this.elapsed%4.7,blink=1-.96*Math.exp(-(((phase-4.3)/.065)**2));for(const eye of this.workerAppearance.eyes)eye.scale.y=blink;}
@@ -5014,6 +5967,11 @@ vWeatherFade=(.25+.75*winterGust)*(.25+.75*sin(snowMotion.y+winterTime*.45)*sin(
       this.riggedShovelBlade.getWorldPosition(f.gazeWork);f.gazeWork.y+=.08;
       const focus=smoothstep(.01,.19,m.stroke)*(1-smoothstep(.55,.73,m.stroke));f.gazeTarget.lerp(f.gazeWork,focus);
       this.worker.localToWorld(f.gazeAhead.set(1.42,.42,.76));f.gazeTarget.lerp(f.gazeAhead,m.toss*.85);
+    }
+    if(m.chase>-.63&&m.chase<3.6){
+      this.animals[1].mesh.getWorldPosition(f.gazeWork);
+      f.gazeWork.y+=.36;
+      f.gazeTarget.lerp(f.gazeWork,gesture(m.chase,-.63,-.16,1.3,3.6));
     }
     if(state.greeting)f.gazeTarget.lerp(this.camera.position,state.greeting);
     if(this.workerAppearance?.eyes.length===2){this.workerAppearance.eyes[0].getWorldPosition(f.gazeOrigin);this.workerAppearance.eyes[1].getWorldPosition(f.gazeWork);f.gazeOrigin.add(f.gazeWork).multiplyScalar(.5);}else head.getWorldPosition(f.gazeOrigin);
@@ -5066,7 +6024,7 @@ vWeatherFade=(.25+.75*winterGust)*(.25+.75*sin(snowMotion.y+winterTime*.45)*sin(
     f.bottom.y=this.shovelContactY+.013+height;
     f.bladeAnchor.copy(f.bottom);
 
-    f.gripSpacing=.205+.032*m.windup+.027*m.lift-.018*m.drive;
+    f.gripSpacing=.234+.031*m.windup+.019*m.lift-.015*m.drive;
     this.armReach[1].length=1.3*workerShovelScale-f.gripSpacing;
     let needed=0;
     for(const arm of this.armReach){
@@ -5094,8 +6052,8 @@ vWeatherFade=(.25+.75*winterGust)*(.25+.75*sin(snowMotion.y+winterTime*.45)*sin(
     }
     f.bottom.copy(f.bladeAnchor);
     const tilt=.085-.595*toss+.039*m.windup;
-    const pitch=.206-.059*m.drive+.605*lift+.014*m.windup;
-    f.y.set(THREE.MathUtils.lerp(tilt,.13,carry),1,THREE.MathUtils.lerp(-pitch,-.39,carry)).normalize().applyQuaternion(f.q);
+    const pitch=.065-.028*m.drive+.67*lift+.023*m.windup;
+    f.y.set(THREE.MathUtils.lerp(tilt,.13,carry),1,THREE.MathUtils.lerp(-pitch,-.247,carry)).normalize().applyQuaternion(f.q);
     const bladeYaw=.92*toss-.051*m.windup;
     const bladeCos=Math.cos(bladeYaw),bladeSin=Math.sin(bladeYaw);
     // Keep the rigid shaft inside both arms' reach. A carried blade also has
@@ -5148,9 +6106,9 @@ vWeatherFade=(.25+.75*winterGust)*(.25+.75*sin(snowMotion.y+winterTime*.45)*sin(
     tool.updateMatrixWorld(true);
     this.shovelFrame.upperTarget.copy(f.top);this.shovelFrame.lowerTarget.copy(f.top).addScaledVector(f.y,-gripSpacing);
     if(this.riggedLowerGrip)this.riggedLowerGrip.position.y=-gripSpacing/workerShovelScale;
-    const bend=f.armBend.set(.80,-.48,.10).normalize().applyQuaternion(f.q);
+    const bend=f.armBend.set(.67,-.73,-.08).normalize().applyQuaternion(f.q);
     this.solveRiggedLimb(this.riggedBones.get('upperarml'),this.riggedBones.get('lowerarml'),this.riggedBones.get('handl'),this.shovelFrame.upperTarget,bend);
-    bend.set(-.88,-.43,.05).normalize().applyQuaternion(f.q);
+    bend.set(-.72,-.68,-.08).normalize().applyQuaternion(f.q);
     this.solveRiggedLimb(this.riggedBones.get('upperarmr'),this.riggedBones.get('lowerarmr'),this.riggedBones.get('handr'),this.shovelFrame.lowerTarget,bend);
     for(const side of ['l','r']){
       const hand=this.riggedBones.get('hand'+side),wrist=hand.parent;
@@ -5582,7 +6540,7 @@ diffuseColor.a *= alpha * vFireworkAppearance.x;
   }
 
   makeSnowSpray() {
-    const capacity=64;
+    const capacity=84;
     this.snowSprayGeometry=new THREE.BufferGeometry();
     this.snowSprayPositions=new Float32Array(capacity*3);this.snowSprayColors=new Float32Array(capacity*3);
     this.snowSprayGeometry.setAttribute('position',new THREE.BufferAttribute(this.snowSprayPositions,3).setUsage(THREE.DynamicDrawUsage));
@@ -5704,7 +6662,7 @@ diffuseColor.a *= alpha * vFireworkAppearance.x;
     if(motion.clearing&&scoop.volume>.0001){
       while(scoop.packets<4&&motion.unload>=(scoop.packets+.25)/4){
         const phase=throwStart+(throwEnd-throwStart)*(scoop.packets+.25)/4;
-        const born=motion.passStart+(motion.index+phase)*strokeDuration;
+        const born=motion.passStart+motion.hold+(motion.index+phase)*strokeDuration;
         if(t-born<=.16){
           this.launchSnowPacket(born,scoop.packets,Math.max(0,t-born));
           this.sprayActive=true;
@@ -5723,12 +6681,15 @@ diffuseColor.a *= alpha * vFireworkAppearance.x;
       flake.p.copy(flake.origin).addScaledVector(flake.v,age);flake.p.y-=4.905*age*age;
       const ground=this.groundAt(flake.p.x,flake.p.z);
       if(flake.p.y<=ground+.008){
+        if(!flake.mass){flake.life=0;continue;}
         // Find the actual surface crossing within this frame, so landing and
         // deposition have the same position at different refresh rates.
         let low=Math.max(0,age-dt),high=age;
         for(let pass=0;pass<8;pass++){const a=(low+high)*.5,x=flake.origin.x+flake.v.x*a,z=flake.origin.z+flake.v.z*a,y=flake.origin.y+flake.v.y*a-4.905*a*a;if(y>this.groundAt(x,z)+.008)low=a;else high=a;}
         const hit=(low+high)*.5,x=flake.origin.x+flake.v.x*hit,z=flake.origin.z+flake.v.z*hit;
-        this.snowTransport.depositedVolume+=this.depositSnow(x,z,flake.mass,.41,.345);this.snowTransport.landings++;flake.life=0;continue;
+        this.snowTransport.depositedVolume+=this.depositSnow(x,z,flake.mass,.41,.345);
+        this.snowTransport.landings++;
+        flake.life=0;continue;
       }
       if(flake.life<=0)continue;
       const fade=smoothstep(0,.20,flake.life/flake.max);
@@ -6016,13 +6977,15 @@ diffuseColor.a *= alpha * vFireworkAppearance.x;
     const next = sampleWorkerMotion(0,range);
     const oldReturn = previous.cycleDuration - previous.clearDuration - 4.8;
     const newReturn = next.cycleDuration - next.clearDuration - 4.8;
-    const phase = this.elapsed - previous.passStart;
+    const phase = this.elapsed - previous.passStart - previous.hold;
     let mapped = phase;
     if (previous.clearing) mapped = phase * next.clearDuration / previous.clearDuration;
     else if (previous.stage === 'return') {
       mapped = next.clearDuration + 2.4 + (phase-previous.clearDuration-2.4)*newReturn/oldReturn;
     } else if (previous.stage === 'turn-left') mapped += next.cycleDuration - previous.cycleDuration;
     else mapped += next.clearDuration - previous.clearDuration;
+    if(previous.hold>0&&previous.hold<recoveryTime)mapped=next.impact+previous.hold;
+    else if(mapped>=next.impact)mapped+=recoveryTime;
     this.routeTimeOffset = previous.passIndex*next.cycleDuration + mapped - this.elapsed;
     // Rebase immediately in case multiple resize events arrive before the next frame.
     sampleWorkerMotion(this.elapsed+this.routeTimeOffset,range,previous);
@@ -6053,7 +7016,7 @@ diffuseColor.a *= alpha * vFireworkAppearance.x;
   updateView(motion,dt) {
     const wide=this.wideCamera,c=this.camera;
     const travel=clamp((c.aspect-.31)*.86,.27,1);
-    const distance=this.cameraDistance||15.6,orbit=.105*travel*Math.sin(this.elapsed*.032);
+    const distance=(this.cameraDistance||15.6)+this.storyZoom,orbit=.105*travel*Math.sin(this.elapsed*.032);
     const blend=1-Math.exp(-dt*3);
     this.pointer.lerp(this.pointerTarget,1-Math.exp(-dt*4));
     wide.x+=(Math.sin(orbit)*distance+this.pointer.x*.8*travel-wide.x)*blend;
@@ -6068,6 +7031,13 @@ diffuseColor.a *= alpha * vFireworkAppearance.x;
     const aim=this.viewAim.set(motion.x+.135*heading,this.viewFloor+.887,motion.z);
     const track=this.closeCamera.set(aim.x+heading*.92+this.pointer.x*.58,
       this.viewFloor+1.39+this.pointer.y*.25,motion.z+closeDistance);
+    if(!this.guestFocus&&k>0){
+      const fall=gesture(motion.chase,0,.68,2.1,3.65);
+      aim.x-=.65*fall;aim.y-=.28*fall;
+      track.x-=1.4*fall;
+      track.y+=1.46*fall;
+      track.z+=.33*fall;
+    }
     if(this.guestFocus===this.tree&&k>0){
       const size=this.tree.scale.x;
       const angle=.29*Math.sin(this.elapsed*.154)+.46*this.pointer.x;
@@ -6076,19 +7046,27 @@ diffuseColor.a *= alpha * vFireworkAppearance.x;
       aim.set(0,height*size,0);
       track.set(distance*Math.sin(angle),aim.y+.71*size,distance*Math.cos(angle));
     }else if(this.guestFocus?.fox!==undefined&&k>0){
-      const {fox,mesh}=this.guestFocus;
+      const {fox,mesh,running}=this.guestFocus;
       mesh.getWorldPosition(aim);
-      const distance=(fox?1.99:1.82)*mesh.scale.x*Math.max(1,(fox?.86:.55)/c.aspect);
-      const angle=(fox?-.53:.61)+.21*this.pointer.x+.06*Math.sin(this.elapsed*.41);
+      const distance=((fox?1.99:1.82)+1.62*this.guestFocus.running)*mesh.scale.x*Math.max(1,(fox?.86:.55)/c.aspect);
+      const baseAngle=(fox?-.53:.61)+.21*this.pointer.x+.06*Math.sin(this.elapsed*.41);
+      // Follow from outside the ring so the fir cannot block the animal.
+      const outward=Math.atan2(aim.x,aim.z);
+      const angle=turnTo(baseAngle,outward+.26,running);
+      aim.y-=mesh.position.y*running*.72;
       aim.y+=(fox?.51:.44)*mesh.scale.x;
       aim.x+=fox?.10:0;
-      track.set(aim.x+distance*Math.sin(angle),aim.y+distance*(.16+.1*this.pointer.y),
+      track.set(aim.x+distance*Math.sin(angle),aim.y+distance*(.16+.24*running+.1*this.pointer.y),
         aim.z+distance*Math.cos(angle));
     }else if(this.guestFocus&&k>0){
       const guest=this.guestFocus,small=guest===this.guests[2];
       guest.mesh.getWorldPosition(aim);
       aim.y+=small?.47:guest.seated?.84:.87;
-      const span=small?2.14:guest.seated?3.17:3.48;
+      const span=small?2.14+this.rideClose*2.85:guest.seated?3.17:3.48;
+      if(small){
+        aim.x-=.66*this.rideClose*Math.cos(this.sled.rotation.y);
+        aim.z+=.66*this.rideClose*Math.sin(this.sled.rotation.y);
+      }
       const distance=span*Math.max(1,.83/c.aspect);
       const angle=this.courtyardPortrait?
         (small?.18:guest.seated?.165:-.16)+.055*this.pointer.x:
@@ -6103,9 +7081,9 @@ diffuseColor.a *= alpha * vFireworkAppearance.x;
       smoothstep(0, 1.08, this.fireworkEnd - this.elapsed) : 0;
     c.lookAt(aim.x*k,3+(aim.y-3)*k+lift*(1-k),aim.z*k);
     for(const o of this.foregroundBoughs)o.visible=c.aspect<2.02&&k<.19;
-    // Rows behind the camera are outside both the main and close views.
-    // The full heightfield stays available for snow simulation.
-    const visibleRows=clamp(Math.ceil((c.position.z+34)*4),1,264);
+    // A close camera circles the fir and can face back towards the village.
+    const orbiting=k>0&&this.guestFocus?.running;
+    const visibleRows=orbiting?264:clamp(Math.ceil((c.position.z+34)*4),1,264);
     this.terrainGeometry.setDrawRange(0,visibleRows*232*6);
     this.updateAtmosphere();
   }
@@ -6118,10 +7096,11 @@ diffuseColor.a *= alpha * vFireworkAppearance.x;
     this.tree.rotation.y=.045*Math.sin(t*.19)+.012*Math.sin(t*.43); this.tree.position.y=-.04+Math.min(1,t/4)*.06; this.tree.scale.setScalar(this.host.clientWidth<620?.72:.9);this.canopyLayers.forEach((layer,i)=>{layer.scale.y=Math.max(.001,smoothstep(0,1,(t-i*.48)/.82));});this.glyphLayers.forEach((layer,i)=>{layer.scale.y=Math.max(.001,smoothstep(0,1,(t-i*.48-.1)/.82));});
     const routeRange=this.workerRouteRange;
     const motion=sampleWorkerMotion(t+this.routeTimeOffset,routeRange,this.workerMotion);
-    this.updateView(motion,dt);
     const watching=this.fireworkEnd?smoothstep(.65,1.5,t-this.fireworkStart)*smoothstep(0,1.2,this.fireworkEnd-t):0;
     animateCourtyardGuests(this.guests,t,watching);
     for(const animal of this.animals)animateWoodlandGuest(animal,t,watching);
+    this.playCourtyard(motion,t,watching);
+    this.updateView(motion,dt);
     this.teaSteam.update(t,this.viewMix<.95||this.guestFocus===this.guests[1]||this.guestFocus===this.guests[2]);
     this.updateClockTower();this.updateStar(t);
     this.lanternLights?.forEach((light,i) => {
@@ -6141,7 +7120,7 @@ diffuseColor.a *= alpha * vFireworkAppearance.x;
         if(columns.pass[column]!==motion.passIndex){columns.pass[column]=motion.passIndex;columns.swept[column]=0;columns.clearedAt[column]=t;}
         const goal=Math.max(columns.swept[column],1-smoothstep(clearFrontX-.12,clearFrontX+.12,x));columns.swept[column]+=(goal-columns.swept[column])*(1-Math.exp(-dt*8));
       }
-      if(columns.clearedAt[column]>=0){const refillStart=Math.max(columns.clearedAt[column]+4,motion.passStart+(columns.pass[column]-motion.passIndex)*motion.cycleDuration+motion.clearDuration*.84),age=Math.max(0,t-refillStart),cover=smoothstep(0,columns.refill[column],age);columns.clear[column]=columns.swept[column]*(1-cover);}
+      if(columns.clearedAt[column]>=0){const refillStart=Math.max(columns.clearedAt[column]+4,motion.passStart+(columns.pass[column]-motion.passIndex)*motion.cycleDuration+motion.hold+motion.clearDuration*.84),age=Math.max(0,t-refillStart),cover=smoothstep(0,columns.refill[column],age);columns.clear[column]=columns.swept[column]*(1-cover);}
     }
     if(t-this.lastTerrainUpdate>=1/15-1e-6){
       const elapsed=Math.min(t-this.lastTerrainUpdate,.5);this.lastTerrainUpdate=t;
@@ -6165,6 +7144,9 @@ diffuseColor.a *= alpha * vFireworkAppearance.x;
     }
     this.smoothTerrain(dt);
     this.supportSnowGuest(dt);
+    // Solve shovel contact and feet in the level frame, then tilt both together.
+    this.slip.position.setScalar(0);
+    this.slip.quaternion.identity();
     this.worker.position.x=walkX;this.worker.position.z=walkZ;
     const workerGround=this.groundAt(walkX,walkZ)+.02;
     this.worker.position.y+=(workerGround-this.worker.position.y)*(1-Math.exp(-dt*15));
@@ -6179,10 +7161,13 @@ diffuseColor.a *= alpha * vFireworkAppearance.x;
     this.workerFallback.rotation.x=walking?.018*Math.sin(gait):.035*Math.sin(shovelStroke);
     this.workerFallback.rotation.z=walking?.018*Math.sin(gait):.025*Math.sin(shovelStroke);
     }
-    if(this.riggedMotion){this.updateRiggedBody(motion,dt);this.updateRiggedFeet(motion,dt);this.poseRiggedHands(t,walking,dt,motion.clearing);this.updateWinterBreath(t,motion);}
+    if(this.riggedMotion){this.updateRiggedBody(motion,dt);this.updateRiggedFeet(motion,dt);this.poseRiggedHands(t,walking,dt,motion.clearing);}
     else this.syncFallbackShovel();
     this.updateShovelingSnow(motion,t,dt);
+    this.playSlip(motion,t);
+    if(this.riggedMotion)this.updateWinterBreath(t,motion);
     this.updateFootprints(t);
+    this.snowTracks.upload(t);
     // The moon is stationary; cache its map between moving-caster updates.
     if(this.staticPoseDirty || this.nextMoonShadow===undefined || t>=this.nextMoonShadow){
       this.moonKey.shadow.needsUpdate=true;
@@ -6190,7 +7175,7 @@ diffuseColor.a *= alpha * vFireworkAppearance.x;
     }
     this.composer.render(dt);this.hasRendered=true;this.staticPoseDirty=false;if(!this.motionPaused)this.requestRender();
   };
-  dispose() { this.disposed=true;this.cancelAlps?.();cancelAnimationFrame(this.frame);this.detachGuestInput();this.resizeObserver.disconnect();this.host.removeEventListener('pointermove',this.onPointerMove);this.host.removeEventListener('pointerleave',this.onPointerLeave);document.removeEventListener('visibilitychange',this.onVisibility);this.pixelRatioMedia?.removeEventListener('change',this.watchPixelRatio);this.composer?.dispose();this.outputPass?.dispose();this.bloomPass?.dispose();this.environmentTarget?.dispose();this.skyUniforms?.noiseMap.value.dispose();this.footprintHeightTexture?.dispose();this.spindrift?.material.uniforms.mist.value.dispose();this.weatherGround?.texture.dispose();this.snowMicroTexture?.dispose();this.treeLamps?.dispose();this.forestBarkTexture?.dispose();this.forestNeedleTexture?.dispose();this.timberEndTexture?.dispose();this.cabinGarlandMap?.dispose();if(this.workerSurfaces)for(const texture of Object.values(this.workerSurfaces))texture.dispose();this.surfaceTextures?.forEach(texture=>texture.dispose());this.renderer.domElement.removeEventListener('webglcontextlost',this.onContextLost);this.renderer.domElement.removeEventListener('webglcontextrestored',this.onContextRestored);for(const guest of [...this.guests,...this.animals])guest.mesh.skeleton.dispose();this.renderer.dispose();this.scene.traverse(o=>{if(o.geometry)o.geometry.dispose(); if(o.material){const ms=Array.isArray(o.material)?o.material:[o.material];ms.forEach(m=>{if(m.map)m.map.dispose();m.dispose();});}});this.renderer.domElement.remove(); }
+  dispose() { this.disposed=true;this.cancelAlps?.();cancelAnimationFrame(this.frame);this.detachGuestInput();this.resizeObserver.disconnect();this.host.removeEventListener('pointermove',this.onPointerMove);this.host.removeEventListener('pointerleave',this.onPointerLeave);document.removeEventListener('visibilitychange',this.onVisibility);this.pixelRatioMedia?.removeEventListener('change',this.watchPixelRatio);this.composer?.dispose();this.outputPass?.dispose();this.bloomPass?.dispose();this.environmentTarget?.dispose();this.skyUniforms?.noiseMap.value.dispose();this.footprintHeightTexture?.dispose();this.snowTracks.texture.dispose();this.spindrift?.material.uniforms.mist.value.dispose();this.weatherGround?.texture.dispose();this.snowMicroTexture?.dispose();this.treeLamps?.dispose();this.forestBarkTexture?.dispose();this.forestNeedleTexture?.dispose();this.timberEndTexture?.dispose();this.cabinGarlandMap?.dispose();if(this.workerSurfaces)for(const texture of Object.values(this.workerSurfaces))texture.dispose();this.surfaceTextures?.forEach(texture=>texture.dispose());this.renderer.domElement.removeEventListener('webglcontextlost',this.onContextLost);this.renderer.domElement.removeEventListener('webglcontextrestored',this.onContextRestored);for(const guest of [...this.guests,...this.animals,this.runner])guest.mesh.skeleton.dispose();this.renderer.dispose();this.scene.traverse(o=>{if(o.geometry)o.geometry.dispose(); if(o.material){const ms=Array.isArray(o.material)?o.material:[o.material];ms.forEach(m=>{if(m.map)m.map.dispose();m.dispose();});}});this.renderer.domElement.remove(); }
 }
 
 // Short mono pressure, whistle and crackle samples are synthesized once per
