@@ -17,7 +17,7 @@ const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const rand = (a, b) => a + Math.random() * (b - a);
 const smoothstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 const routeBaseZ = 3.75;
-const workerShovelScale = .741;
+const workerShovelScale = .795;
 const bladeHalfWidth = .36;
 const lipSamples = [-bladeHalfWidth, 0, bladeHalfWidth];
 // One restrained night palette; all direct and particle lights share sources.
@@ -45,11 +45,11 @@ function makeShovelBlade() {
       const u = col / columns * 2 - 1, edge = Math.abs(u);
       const rim = smoothstep(.78, 1, edge);
       const rib = Math.pow(Math.max(0, Math.cos(u * Math.PI * 6)), 6);
-      const y = -.345 * v + (.048 - .042 * edge ** 4) * (1 - v) ** 5;
-      const z = .035 - .042 * Math.sin(Math.PI * v) + .083 * rim * taper
+      const y = -.36 * v + (.048 - .042 * edge ** 4) * (1 - v) ** 5;
+      const z = .063 * (1 - v) - .043 * Math.sin(Math.PI * v) + .083 * rim * taper
         + .011 * rib * Math.sin(Math.PI * v);
-      vertices.push(u * width, y, z);
-      tint.setHex(row < 2 || col === 0 || col === columns ? 0xe5f4ff : 0x76afd4);
+      vertices.push(u * width, y + .021 * edge ** 12 * v ** 8, z);
+      tint.setHex(row === rows ? 0xb9cbd1 : row < 2 || col === 0 || col === columns ? 0xe5f4ff : 0x76afd4);
       tint.multiplyScalar(1 + .21 * rib - .20 * rim).toArray(colors, colors.length);
       if (row && col) {
         const i = row * stride + col;
@@ -67,7 +67,7 @@ function makeShovelBlade() {
 
 
 const strokeDuration=3.48, recoveryTime=3.8;
-const throwStart=.667,throwEnd=.755;
+const throwStart=.665,throwEnd=.743;
 const routeZ=x=>routeBaseZ+.13*Math.sin(x*.19);
 const heading=(x,direction)=>Math.atan2(direction,direction*.13*.19*Math.cos(x*.19));
 function sampleWorkerMotion(t,range,out={}) {
@@ -77,7 +77,7 @@ function sampleWorkerMotion(t,range,out={}) {
   const lap=Math.floor(t/cycleDuration),local=t-lap*cycleDuration;
   const hitStep=clamp(Math.round(strokes*.32),3,6),impact=hitStep*strokeDuration;
   const chase=local-impact,hold=clamp(chase,0,recoveryTime),phase=chase>=0&&chase<recoveryTime?impact:local-hold;
-  const workStride=step*.5,returnStride=length/Math.ceil(length/.554);
+  const workStride=step*.5,returnStride=length/Math.round(length/.84);
   let turnProgress=0,x=-range,speed=0,lift=0,toss=0,direction=1,turn=0,stroke=0,stage='clear',distance=0;
   let yaw=heading(x,1),windup=0,drive=0,cut=0,unload=0,reach=0,index=0;
   const clearing=phase<clearDuration;
@@ -92,20 +92,24 @@ function sampleWorkerMotion(t,range,out={}) {
     x=distance-range;
     speed=step*Math.min(1,u/ramp,(1-u)/ramp)/(.416*strokeDuration*(1-ramp));
     yaw=heading(x,1);
-    cut=smoothstep(0,.103,stroke)*(1-smoothstep(.514,.66,stroke));
-    drive=smoothstep(.012,.16,stroke)*(1-smoothstep(.48,.636,stroke));
-    reach=smoothstep(.09,.48,stroke)*(1-smoothstep(.49,.61,stroke));
-
-    windup=smoothstep(.4,.55,stroke)*(1-smoothstep(.565,.69,stroke));
-    lift=smoothstep(.502,.742,stroke)*(1-smoothstep(.789,.994,stroke));
-    toss=smoothstep(.591,.788,stroke)*(1-smoothstep(.809,.984,stroke));
+    // Set the edge, finish the push, then rock the handle back under the load.
+    cut=smoothstep(0,.081,stroke)*(1-smoothstep(.525,.608,stroke));
+    drive=smoothstep(.006,.142,stroke)*(1-smoothstep(.509,.659,stroke));
+    reach=smoothstep(.115,.504,stroke)*(1-smoothstep(.52,.63,stroke));
+    windup=smoothstep(.365,.516,stroke)*(1-smoothstep(.54,.668,stroke));
+    lift=smoothstep(.518,.72,stroke)*(1-smoothstep(.782,.994,stroke));
+    toss=smoothstep(.598,.766,stroke)*(1-smoothstep(.794,.958,stroke));
     unload=clamp((stroke-throwStart)/(throwEnd-throwStart),0,1);
   }else if(phase>=clearDuration+turnDuration&&phase<clearDuration+turnDuration+returnDuration){
     stage='return';direction=-1;lift=.8;
     const u=(phase-clearDuration-turnDuration)/returnDuration,ramp=.9/returnDuration;
     const integral=u<ramp?u*u/(2*ramp):u>1-ramp?1-ramp-(1-u)**2/(2*ramp):u-ramp/2;
-    distance=length*integral/(1-ramp);x=range-distance;
-    speed=length/(returnDuration*(1-ramp))*Math.min(1,u/ramp,(1-u)/ramp);
+    // Vary the pace without shifting the turnaround or the planted feet.
+    const progress=integral/(1-ramp),a=2*Math.PI*progress;
+    distance=length*(progress+.006*Math.sin(2*a)-.002*Math.sin(3*a));
+    x=range-distance;
+    const tempo=1+2*Math.PI*(.012*Math.cos(2*a)-.006*Math.cos(3*a));
+    speed=tempo*length/(returnDuration*(1-ramp))*Math.min(1,u/ramp,(1-u)/ramp);
     yaw=heading(x,-1);
   }else{
     const right=phase<clearDuration+turnDuration;
@@ -119,7 +123,12 @@ function sampleWorkerMotion(t,range,out={}) {
   }
   const stride=clearing?workStride:returnStride,gait=distance/stride;
   const cadence=smoothstep(.018,.36,speed),load=clearing?1-unload:0;
-  Object.assign(out,{step,turnProgress,x,z:routeZ(x),yaw,speed,lift,toss,stroke,turn,stage,direction,clearing,
+  // Run the same hand-off backwards at the other end of the lane.
+  const pivot=clearing?0:stage==='return'?1:direction>0?turnProgress:1-turnProgress;
+  const release=smoothstep(.008,.165,pivot),drag=smoothstep(.09,.82,pivot);
+  const sweep=2.99*smoothstep(.15,.96,pivot);
+  const swing=stage==='return'?cadence*Math.cos(gait*2*Math.PI-.24):0;
+  Object.assign(out,{step,turnProgress,release,drag,sweep,swing,x,z:routeZ(x),yaw,speed,lift,toss,stroke,turn,stage,direction,clearing,
     chase,impact,hold,hitX:hitStep*step-range,passIndex:lap,passStart:lap*cycleDuration,clearDuration,cycleDuration,workStride,returnStride,stride,gait,cadence,
     drive,cut,windup,reach,load,unload,index});
   return out;
@@ -4012,7 +4021,7 @@ vFootprintOpacity=footprintOpacity;`);
       left.getWorldPosition(f.a);
       right.getWorldPosition(f.b);
       f.axis.subVectors(f.b,f.a).normalize();
-      const raise=.23*startle+.20*seated+.45*brace+.11*gesture(t,.19,.4,.46,.74);
+      const raise=.19*startle+.105*seated+.255*brace+.11*gesture(t,.19,.4,.46,.74);
       f.delta.setFromAxisAngle(f.axis,raise);
       tool.position.sub(f.a).applyQuaternion(f.delta).add(f.a);
       tool.quaternion.premultiply(f.delta);
@@ -5695,11 +5704,13 @@ vWeatherFade=(.25+.75*winterGust)*(.25+.75*sin(snowMotion.y+winterTime*.45)*sin(
     const shovel = new THREE.Group(); this.slip.add(shovel);
     const shaft = add(new THREE.CylinderGeometry(.024, .03, .92, 12), new THREE.MeshStandardMaterial({ color: 0x99744c, roughness: .65 }), 0, -.43, 0, shovel);
     const ferrule = add(new THREE.CylinderGeometry(.033, .038, .12, 12), metal, 0, -.86, 0, shovel);
-    const grip = add(new THREE.CylinderGeometry(.04, .04, .42, 12), glove, 0, 0, 0, shovel); grip.rotation.z = Math.PI / 2;
-    const scoopShape = new THREE.Shape(); scoopShape.moveTo(-.21, -.1); scoopShape.quadraticCurveTo(-.23, -.22, -.17, -.32); scoopShape.lineTo(.17, -.32); scoopShape.quadraticCurveTo(.23, -.22, .21, -.1); scoopShape.lineTo(.15, -.07); scoopShape.lineTo(-.15, -.07); scoopShape.closePath();
-    const blade = new THREE.Mesh(new THREE.ExtrudeGeometry(scoopShape, { depth: .045, bevelEnabled: true, bevelSize: .012, bevelThickness: .018, bevelSegments: 2, curveSegments: 5 }), new THREE.MeshStandardMaterial({ color: 0x9fb8c2, metalness: .72, roughness: .3, side: THREE.DoubleSide }));
-    blade.scale.x=bladeHalfWidth/.21;blade.position.set(0, -.91, -.02); blade.castShadow = true; shovel.add(blade);
-    const rim = add(new THREE.BoxGeometry(bladeHalfWidth*2, .025, .064), metal, 0, -1.2, .005, shovel);
+    add(new THREE.SphereGeometry(.029,12,8), glove, 0, .027, 0, shovel);
+    const blade = new THREE.Mesh(makeShovelBlade(), new THREE.MeshStandardMaterial({
+      vertexColors:true,metalness:.46,roughness:.35,side:THREE.DoubleSide
+    }));
+    blade.position.set(0,-.84,.045);
+    blade.castShadow=true;
+    shovel.add(blade);
     const lowerGrip = add(new THREE.CylinderGeometry(.038,.038,.16,12), glove, 0, -.3, 0, shovel);
     this.workerParts = {body, arms:this.arms, legs:this.legs, armForearms:this.armForearms,
       legShins:this.legShins, hands:this.workerHands, shovel, shaft, blade, lowerGrip};
@@ -5769,7 +5780,7 @@ vWeatherFade=(.25+.75*winterGust)*(.25+.75*sin(snowMotion.y+winterTime*.45)*sin(
 
 
   async loadRiggedWorker() {
-    const loader=new GLTFLoader(),base=new URL('../models/winter-worker/',import.meta.url),body=await loader.loadAsync(new URL('WinterKeeper.glb?v=301b842f5744',base).href);
+    const loader=new GLTFLoader(),base=new URL('../models/winter-worker/',import.meta.url),body=await loader.loadAsync(new URL('WinterKeeper.glb?v=4abfe35f7230',base).href);
     if(this.disposed)return;
     const root=body.scene,bones=new Map(),eyes=[];this.finishWorkerMaterials(root);
     const normalize=name=>name.replace(/[ .:/\[\]]/g,'').toLowerCase();
@@ -5778,7 +5789,6 @@ vWeatherFade=(.25+.75*winterGust)*(.25+.75*sin(snowMotion.y+winterTime*.45)*sin(
     this.worker.add(root);this.riggedWorkerRoot=root;this.workerAppearance={eyes};
     this.scarfEnds=['scarf-long','scarf-short'].map(name=>root.getObjectByName(name)).filter(Boolean)
       .map(node=>({node,rest:node.quaternion.clone()}));
-    const mittenMat=new THREE.MeshStandardMaterial({color:0x67421c,roughness:.78});
     const tool = new THREE.Group(); this.slip.add(tool); this.riggedShovel = tool;
     this.riggedBones = bones;
     // These are the mitten centers. Hand-slot bones are accessory pivots and
@@ -5787,18 +5797,23 @@ vWeatherFade=(.25+.75*winterGust)*(.25+.75*sin(snowMotion.y+winterTime*.45)*sin(
     this.shovelFrame.inverseQ = new THREE.Quaternion();
     const wood = new THREE.MeshStandardMaterial({ color:0x9a7149, roughness:.68 });
     const steel = new THREE.MeshStandardMaterial({ color:0x9db8c2, metalness:.63, roughness:.32, side:THREE.DoubleSide });
-    const handle = new THREE.Mesh(new THREE.CylinderGeometry(.022,.028,.688,12),wood); handle.position.set(0,-.476,0); handle.castShadow = true; tool.add(handle);
-    const lowerGrip = new THREE.Mesh(new THREE.CylinderGeometry(.038,.038,.18,12),mittenMat); lowerGrip.position.set(0,-.34,0); tool.add(lowerGrip); this.riggedLowerGrip = lowerGrip;
-    const grip = new THREE.Mesh(new THREE.CylinderGeometry(.032,.032,.27,12),mittenMat); grip.rotation.z = Math.PI/2; tool.add(grip);
+    // A continuous shaft through both palms. Round the exposed butt above the top hand.
+    const profile=[[0,-.82],[.029,-.82],[.026,-.62],[.022,-.18],[.023,.074],
+      [.026,.093],[.025,.105],[.019,.114],[.011,.119],[0,.121]];
+    const handle=new THREE.Mesh(new THREE.LatheGeometry(profile.map(([r,y])=>new THREE.Vector2(r,y)),16),wood);
+    handle.castShadow=true;
+    tool.add(handle);
+    this.riggedLowerGrip=new THREE.Object3D();
+    tool.add(this.riggedLowerGrip);
     const pivot=this.scoopPivot=new THREE.Group();
-    pivot.position.set(0,-1.3,.045);tool.add(pivot);
+    pivot.position.set(0,-1.3,0);tool.add(pivot);
     const bladeMetal = new THREE.MeshStandardMaterial({vertexColors:true, metalness:.46, roughness:.35, side:THREE.DoubleSide});
     const scoop = new THREE.Mesh(makeShovelBlade(), bladeMetal);
-    scoop.position.set(0,.36,-.035);
+    scoop.position.set(0,.36,0);
     scoop.castShadow = true;
     pivot.add(scoop);
     this.riggedShovelBlade = scoop;
-    const socket=this.bladeSocket=new THREE.Mesh(new THREE.CylinderGeometry(.038,.064,1,14),steel);
+    const socket=this.bladeSocket=new THREE.Mesh(new THREE.CylinderGeometry(.034,.051,1,14),steel);
     this.socketTop=new THREE.Vector3(0,-.794,0);
     this.socketDelta=new THREE.Vector3();
     socket.castShadow=true;
@@ -5820,17 +5835,6 @@ vWeatherFade=(.25+.75*winterGust)*(.25+.75*sin(snowMotion.y+winterTime*.45)*sin(
     snowLoad.visible = false;
     scoop.add(snowLoad);
     this.shovelSnowLoad = snowLoad;
-    const cuttingEdge = new THREE.Mesh(new THREE.BoxGeometry(bladeHalfWidth*2,.03,.07),steel); pivot.add(cuttingEdge);
-    const braces=[];
-    for(const sign of [-1,1]){
-      const top=new THREE.Vector3(sign*.117,-.015,0),base=new THREE.Vector3(sign*.025,-.154,0);
-      const strut=new THREE.Mesh(new THREE.CylinderGeometry(.015,.017,top.distanceTo(base),9),steel);
-      strut.position.lerpVectors(top,base,.5);
-      strut.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),top.sub(base).normalize());
-      braces.push(strut);
-    }
-    tool.add(...braces);
-
     this.initRiggedAnimation(root,body);
     this.makeWinterBreath(root);
     this.finishLocalLightMaterials();this.riggedWorkerReady = true;this.staticPoseDirty=true;this.requestRender?.();
@@ -5898,7 +5902,7 @@ vWeatherFade=(.25+.75*winterGust)*(.25+.75*sin(snowMotion.y+winterTime*.45)*sin(
   updateRiggedBody(motion,dt) {
     const state=this.riggedMotion;if(!state)return;
     state.phase=motion.gait;
-    const desired=motion.cadence*(motion.clearing?.24:.44);
+    const desired=motion.cadence*(motion.clearing?.24:.15);
     state.weight+=(desired-state.weight)*(1-Math.exp(-dt*12));
     const poseTime=(state.phase%1)*state.duration;state.poseTime=poseTime;
     // Sampling explicitly also resets channels whose authored value is static.
@@ -5909,34 +5913,41 @@ vWeatherFade=(.25+.75*winterGust)*(.25+.75*sin(snowMotion.y+winterTime*.45)*sin(
     const fill=this.snowScoop.fill;
     const effort=clamp(fill*.90+.1,0,1);
     const braceDown=gesture(motion.chase,1.55,2.34,2.63,3.45);
-    const lean=.082+.247*drive+(.058+.052*effort)*windup-.112*motion.toss+.18*braceDown;
+    const lean=.112+.043*motion.drag+.319*drive+(.102+.066*effort)*windup-.121*motion.toss+.18*braceDown;
     state.lean=(state.lean||0)+(lean-(state.lean||0))*(1-Math.exp(-dt*11));
     const bones=this.riggedBones,hips=bones.get('hips'),spine=bones.get('spine'),chest=bones.get('chest');
     const strideRoll=Math.sin(motion.gait*Math.PI*2)*motion.cadence;
     const pivotWeight=motion.direction*motion.turn*Math.sin(6*Math.PI*motion.turnProgress);
     const transfer=strideRoll+.93*pivotWeight;
     // The pelvis leads the throw. The shoulders trail it into follow-through.
-    const turn=.555*motion.toss-.19*windup;
+    const turn=.722*motion.toss-.142*windup-.069*drive
+      +.15*motion.drag+.117*motion.swing-.21*motion.direction*motion.turn;
     const lead=motion.clearing?smoothstep(.545,.70,motion.stroke)*(1-smoothstep(.756,.95,motion.stroke)):0;
     hips.rotation.z+=.033*transfer;
-    hips.rotation.y+=.124*lead-.038*strideRoll;
+    hips.rotation.y+=.124*lead-.038*strideRoll-.107*motion.swing;
     spine.rotation.x+=.46*state.lean;
     spine.rotation.y+=.39*turn+.032*strideRoll;
     chest.rotation.x+=.54*state.lean;
     chest.rotation.y+=.61*turn+.037*strideRoll;
-    chest.rotation.z+=-.029*transfer-.058*motion.toss+.033*windup;
+    chest.rotation.z+=-.029*transfer-.058*motion.toss+.033*windup-.042*motion.drag;
+    if(motion.drag){
+      const neck=bones.get('neck');
+      neck.rotation.y-=.088*motion.drag+.066*motion.swing;
+      neck.rotation.x+=.029*strideRoll-.02*motion.swing;
+      neck.rotation.z+=.039*motion.drag+.024*strideRoll;
+    }
     for(const side of ['l','r']){
       const clavicle=bones.get('clavicle'+side);
       if(!clavicle)continue;
       const sign=side==='l'?1:-1;
-      clavicle.rotation.y-=sign*(.09+.135*drive+.04*brace+.046*motion.lift);
-      clavicle.rotation.z+=sign*((side==='l'?.055:-.025)+.096*motion.lift+.018*drive);
+      clavicle.rotation.y-=sign*(.09+.135*drive+.04*brace+.046*motion.lift-.132*motion.drag);
+      clavicle.rotation.z+=sign*((side==='l'?.055:-.025)+.096*motion.lift+.018*drive-.15*motion.drag);
     }
     const bob=motion.cadence*(.5-.5*Math.cos(4*Math.PI*motion.gait));
     this.riggedWorkerRoot.position.set(
-      this.rigBasePosition.x+.032*transfer+.042*lead-.026*windup,
-      this.rigBaseY-.135*braceDown-.069*drive-(.028+.028*effort)*windup-.018*motion.cadence+.018*bob+.003*Math.sin(this.elapsed*2.1),
-      this.rigBasePosition.z+.046*drive-.038*windup+.014*motion.toss);
+      this.rigBasePosition.x+.032*transfer+.014*motion.drag*strideRoll-.014*motion.drag+.095*lead-.026*windup,
+      this.rigBaseY-.135*braceDown-.065*drive-(.035+.018*effort)*windup-.018*motion.cadence+.018*bob+motion.drag*(.013*bob-.012)+.003*Math.sin(this.elapsed*2.1),
+      this.rigBasePosition.z+.012*motion.swing+.032*drive-.065*windup+.047*motion.toss);
 
     if(this.workerAppearance){const phase=this.elapsed%4.7,blink=1-.96*Math.exp(-(((phase-4.3)/.065)**2));for(const eye of this.workerAppearance.eyes)eye.scale.y=blink;}
     // A glance and a single wink on the return walk.
@@ -5951,9 +5962,12 @@ vWeatherFade=(.25+.75*winterGust)*(.25+.75*sin(snowMotion.y+winterTime*.45)*sin(
       const {node,rest}=this.scarfEnds[i],phase=this.elapsed*4.8+.71*i;
       const gust=clamp((this.wind.x-motion.speed*motion.direction)*.212,-.3,1);
       node.quaternion.copy(rest);
-      node.rotateX(.11+.19*Math.abs(gust)+(.035+.097*Math.abs(gust))*Math.sin(phase));
+      const sway=.5*motion.toss-.26*windup+.23*motion.turn;
+      const fall=gesture(motion.chase,.19,.63,1.21,2.13);
+      node.rotateX(-.048+.27*Math.abs(gust)+(.048+.084*Math.abs(gust))*Math.sin(phase)+.16*sway+.18*fall);
       node.rotateY(-Math.sin(motion.yaw)*.16*gust+.09*Math.cos(phase*.64));
-      node.rotateZ(.094*Math.sin(phase*.48)+.15*motion.turn);
+      node.rotateZ(.115*Math.sin(phase*.48)+.25*sway);
+      node.rotateY((i?-1.27:1.24)*fall);
     }
     this.fitRiggedStance(motion,dt);
   }
@@ -6001,33 +6015,44 @@ vWeatherFade=(.25+.75*winterGust)*(.25+.75*sin(snowMotion.y+winterTime*.45)*sin(
   fitRiggedStance(m,dt) {
     // Anticipate reaching the asphalt while the boots still stand in snow.
     // Lower the pelvis first; leg IK then bends the knees without losing support.
-    const f=this.motionFrame,carry=m.clearing?0:smoothstep(0,.8,m.lift);
+    const f=this.motionFrame;
     this.worker.updateWorldMatrix(true,false);
-    const bob=Math.sin(m.gait*Math.PI*4)*m.cadence;
     // Slide the lip along the lane, draw it back under the load and swing
     // out toward the bank. The return stroke clears the fresh deposit.
-    const side=-.026-.065*m.windup+.57*m.toss;
-    const reach=.526+.095*m.reach+.027*m.windup+.326*m.lift+.072*m.toss;
-    f.local.set(THREE.MathUtils.lerp(side,-.14+.023*bob,carry),0,
-      THREE.MathUtils.lerp(reach,.565+.023*bob,carry));
+    const side=-.064-.028*m.drive-.032*m.windup+.832*m.toss;
+    const reach=.699+.135*m.drive+.101*m.reach+.018*m.windup+.433*m.lift-.256*m.toss;
+    f.local.set(side,0,reach);
+    if(!m.clearing){
+      // Left hand keeps the butt. Sweep the lip around the outside of the
+      // turning boots, then let it trail at a shallow angle to the path.
+      const sway=m.swing*.043;
+      const run=.334+.548*m.drag-.011*m.swing;
+      const drift=.025*Math.sin(m.gait*1.76)*m.cadence;
+      f.gripX=.134+.168*m.drag-.017*m.swing;
+      f.gripZ=.365-.538*m.drag-sway;
+      f.local.x=f.gripX-.198*(1-m.drag)+run*Math.sin(m.sweep)+drift;
+      f.local.z=f.gripZ+run*Math.cos(m.sweep);
+    }
     f.bottom.copy(f.local).applyMatrix4(this.worker.matrixWorld);
     const surface=this.groundAt(f.bottom.x,f.bottom.z);
     const pavement=-.25+this.pavementHeightAt(f.bottom.x,f.bottom.z);
     f.cut=m.cut;
     // Once airborne, smooth out small ridges underneath the moving lip.
-    const flightBase=THREE.MathUtils.lerp(surface,pavement+.18,m.clearing?m.lift:0);
+    const flightBase=THREE.MathUtils.lerp(surface,pavement+.058,m.clearing?m.lift:0);
     const ground=THREE.MathUtils.lerp(flightBase,pavement,m.cut);
     const blend=1-Math.exp(-dt*(10+32*m.cut));
     this.shovelContactY=THREE.MathUtils.lerp(this.shovelContactY??ground,ground,blend);
     const weight=clamp(this.snowScoop.volume/.07,0,1);
-    const height=m.clearing?m.lift*(.324+.051*m.toss-.038*weight*m.load):carry*(.151+.016*bob);
-    f.bottom.y=this.shovelContactY+.013+height;
+    const height=m.clearing?m.lift*(.245+.067*m.toss-.029*weight*m.load):0;
+    f.bottom.y=(m.clearing?this.shovelContactY:ground)+.005+height;
     f.bladeAnchor.copy(f.bottom);
 
-    f.gripSpacing=.234+.031*m.windup+.019*m.lift-.015*m.drive;
+    // The forward hand slides down for leverage and draws back for the release.
+    f.gripSpacing=.277+.038*m.drive+.046*m.windup+.035*m.lift-.088*m.toss;
     this.armReach[1].length=1.3*workerShovelScale-f.gripSpacing;
     let needed=0;
     for(const arm of this.armReach){
+      if(m.release&&arm===this.armReach[1])continue;
       arm.upper.getWorldPosition(f.a);arm.lower.getWorldPosition(f.b);arm.hand.getWorldPosition(f.end);
       const reach=f.a.distanceTo(f.b)+f.b.distanceTo(f.end)-.035,total=arm.length+reach-.068;
       const horizontal=(f.a.x-f.bottom.x)**2+(f.a.z-f.bottom.z)**2;
@@ -6039,10 +6064,10 @@ vWeatherFade=(.25+.75*winterGust)*(.25+.75*sin(snowMotion.y+winterTime*.45)*sin(
   }
   poseRiggedHands(t,walking,dt,clearing) {
     if(!this.motionFrame)return;const f=this.motionFrame,m=this.workerMotion?.stage?this.workerMotion:sampleWorkerMotion(t,this.workerRouteRange||7.5),tool=this.riggedShovel;
-    const lift=m.lift,toss=m.toss,carry=m.clearing?0:smoothstep(0,.8,lift);
+    const lift=m.lift,toss=m.toss;
     this.worker.updateWorldMatrix(true,false);this.worker.getWorldQuaternion(f.q);
     const cut = f.cut;
-    const gripSpacing=f.gripSpacing;
+    let gripSpacing=f.gripSpacing;
     // The contact loop only moves the blade. Sample the arms once per pose.
     for (const arm of this.armReach) {
       arm.upper.getWorldPosition(arm.shoulder);
@@ -6051,15 +6076,24 @@ vWeatherFade=(.25+.75*winterGust)*(.25+.75*sin(snowMotion.y+winterTime*.45)*sin(
       arm.reach = arm.shoulder.distanceTo(f.b) + f.b.distanceTo(f.end) - .012;
     }
     f.bottom.copy(f.bladeAnchor);
-    const tilt=.085-.595*toss+.039*m.windup;
-    const pitch=.065-.028*m.drive+.67*lift+.023*m.windup;
-    f.y.set(THREE.MathUtils.lerp(tilt,.13,carry),1,THREE.MathUtils.lerp(-pitch,-.247,carry)).normalize().applyQuaternion(f.q);
-    const bladeYaw=.92*toss-.051*m.windup;
+    // Aim the butt ahead of the chest. The shaft stays rigid as the hip
+    // turns toward the bank, even when the lip sweeps past the shoulder.
+    const dx=(m.clearing?.134+.064*toss-.019*m.windup:f.gripX)-f.local.x;
+    const dz=(m.clearing?.365-.086*m.drive-.025*m.windup-.095*lift:f.gripZ)-f.local.z;
+    const shaft=1.3*workerShovelScale;
+    // On deep snow, slide the lower mitten up before the elbow reaches full extension.
+    const forward=this.armReach[1];
+    const maxSpacing=shaft+forward.reach-forward.shoulder.distanceTo(f.bottom)-.022;
+    gripSpacing=Math.min(gripSpacing,Math.max(.18,maxSpacing));
+    forward.length=shaft-gripSpacing;
+    f.y.set(dx,Math.sqrt(Math.max(.23,shaft*shaft-dx*dx-dz*dz)),dz).normalize().applyQuaternion(f.q);
+    const bladeYaw=1.13*toss-.083*m.windup+m.sweep;
     const bladeCos=Math.cos(bladeYaw),bladeSin=Math.sin(bladeYaw);
     // Keep the rigid shaft inside both arms' reach. A carried blade also has
     // clearance over the actual edge of a drift, including its forward lip.
     for(let attempt=0;attempt<10;attempt++){
       for (const arm of this.armReach) {
+        if(m.release&&arm===forward)continue;
         arm.unit.subVectors(arm.shoulder,f.bottom);
         const d = Math.max(arm.unit.length(),.001);
         arm.unit.multiplyScalar(1/d);
@@ -6068,6 +6102,7 @@ vWeatherFade=(.25+.75*winterGust)*(.25+.75*sin(snowMotion.y+winterTime*.45)*sin(
       for(let pass=0;pass<8;pass++){
         let constrained=false;
         for(const arm of this.armReach){
+          if(m.release&&arm===forward)continue;
           const dot=f.y.dot(arm.unit);
           if(dot>=arm.bound-1e-7)continue;
           constrained=true;
@@ -6079,17 +6114,23 @@ vWeatherFade=(.25+.75*winterGust)*(.25+.75*sin(snowMotion.y+winterTime*.45)*sin(
       let raise=0;
       // Match the lip to the pavement crossfall while cutting. The grip
       // remains fixed to the shaft and the socket absorbs the small roll.
-      const roll=-(.51+.49*cut)*Math.atan2(f.x.y,workerShovelScale*f.y.y);
+      let roll=-(.51+.49*cut)*Math.atan2(f.x.y,workerShovelScale*f.y.y);
+      if(!m.clearing){
+        const x=f.x.x*bladeHalfWidth,z=f.x.z*bladeHalfWidth;
+        const slope=(this.groundAt(f.bottom.x+x,f.bottom.z+z)-this.groundAt(f.bottom.x-x,f.bottom.z-z))/(2*bladeHalfWidth);
+        roll=Math.atan2(clamp(slope,-.39,.39)-f.x.y,workerShovelScale*f.y.y);
+      }
       this.scoopPivot.rotation.z=roll;
       const cos=Math.cos(roll),sin=Math.sin(roll)*workerShovelScale;
-      for(const offset of lipSamples)for(const front of [.01,.08]){
+      for(const offset of lipSamples){
         const side=offset*cos,vertical=offset*sin;
-        const edgeX=f.bottom.x+f.x.x*side+f.y.x*vertical+f.z.x*front,edgeZ=f.bottom.z+f.x.z*side+f.y.z*vertical+f.z.z*front;
-        const edgeY=f.bottom.y+f.x.y*side+f.y.y*vertical+f.z.y*front-.015*workerShovelScale*f.y.y;
+        const edgeX=f.bottom.x+f.x.x*side+f.y.x*vertical;
+        const edgeZ=f.bottom.z+f.x.z*side+f.y.z*vertical;
+        const edgeY=f.bottom.y+f.x.y*side+f.y.y*vertical;
         const asphalt=-.25+this.pavementHeightAt(edgeX,edgeZ);
         const snowSurface=cut===1?asphalt:this.groundAt(edgeX,edgeZ);
         const edgeSurface=THREE.MathUtils.lerp(snowSurface,asphalt,cut);
-        raise=Math.max(raise,edgeSurface+.015-.011*cut-edgeY);
+        raise=Math.max(raise,edgeSurface+(m.clearing?.015-.011*cut:.005)-edgeY);
       }
       if(raise>.0001){f.bottom.y+=raise;continue;}break;
     }
@@ -6098,7 +6139,7 @@ vWeatherFade=(.25+.75*winterGust)*(.25+.75*sin(snowMotion.y+winterTime*.45)*sin(
     // Both endpoints are in tool space. The lower flange follows the rolling
     // back of the scoop while the ferrule remains embedded in the handle.
     const socket=this.bladeSocket,pivot=this.scoopPivot;
-    const span=this.socketDelta.set(0,.298,-.017).applyQuaternion(pivot.quaternion)
+    const span=this.socketDelta.set(0,.266,-.035).applyQuaternion(pivot.quaternion)
       .add(pivot.position).sub(this.socketTop);
     socket.position.copy(this.socketTop).addScaledVector(span,.5);
     socket.scale.y=span.length()+.015;
@@ -6106,21 +6147,35 @@ vWeatherFade=(.25+.75*winterGust)*(.25+.75*sin(snowMotion.y+winterTime*.45)*sin(
     tool.updateMatrixWorld(true);
     this.shovelFrame.upperTarget.copy(f.top);this.shovelFrame.lowerTarget.copy(f.top).addScaledVector(f.y,-gripSpacing);
     if(this.riggedLowerGrip)this.riggedLowerGrip.position.y=-gripSpacing/workerShovelScale;
-    const bend=f.armBend.set(.67,-.73,-.08).normalize().applyQuaternion(f.q);
+    const bend=f.armBend.set(.66-.14*m.drag,-.69-.12*m.drag,-.27-.18*m.drive-.22*toss-.39*m.drag).normalize().applyQuaternion(f.q);
     this.solveRiggedLimb(this.riggedBones.get('upperarml'),this.riggedBones.get('lowerarml'),this.riggedBones.get('handl'),this.shovelFrame.upperTarget,bend);
-    bend.set(-.72,-.68,-.08).normalize().applyQuaternion(f.q);
+    if(m.release){
+      // Swing from the shoulder opposite the stepping leg. The forearm
+      // lags the shoulder a little as it changes direction.
+      const reach=.051+.213*m.swing+.031*Math.sin(m.gait*2*Math.PI)*m.cadence;
+      const drop=Math.sqrt((.431-.016*m.swing)**2-reach**2);
+      f.target.set(-.104,-drop,reach).applyQuaternion(f.q).add(forward.shoulder);
+      this.shovelFrame.lowerTarget.lerp(f.target,m.release);
+    }
+    bend.set(-.76,-.55+.47*m.release,-.32-.19*m.windup+.85*toss-.93*m.release).normalize().applyQuaternion(f.q);
     this.solveRiggedLimb(this.riggedBones.get('upperarmr'),this.riggedBones.get('lowerarmr'),this.riggedBones.get('handr'),this.shovelFrame.lowerTarget,bend);
     for(const side of ['l','r']){
       const hand=this.riggedBones.get('hand'+side),wrist=hand.parent;
       // Share shaft rotation with the forearm. The wrist-to-palm axis is
       // local Y, so this twist leaves the solved grip position in place.
       wrist.getWorldQuaternion(f.parentQ).invert();
-      const delta=f.delta.copy(f.parentQ).multiply(tool.quaternion).multiply(f.worldQ.copy(hand.quaternion).invert());
+      // Keep the palm wrapped around the shaft while the blade turns.
+      f.groundQ.copy(tool.quaternion);
+      if(m.release){
+        if(side==='l')f.groundQ.multiply(f.delta.setFromAxisAngle(f.up,-m.sweep));
+        else f.groundQ.slerp(f.worldQ.copy(f.q).multiply(f.delta.setFromAxisAngle(f.gazeRight,.22-.44*m.swing)),m.release);
+      }
+      const delta=f.delta.copy(f.parentQ).multiply(f.groundQ).multiply(f.worldQ.copy(hand.quaternion).invert());
       const norm=delta.y*delta.y+delta.w*delta.w;
       const twist=.55*(2*delta.y*delta.w)/Math.max(.01,norm);
       wrist.rotateY(twist);
       wrist.getWorldQuaternion(f.parentQ).invert();
-      hand.quaternion.copy(f.parentQ.multiply(tool.quaternion));
+      hand.quaternion.copy(f.parentQ.multiply(f.groundQ));
       hand.updateWorldMatrix(false,false);
     }
     this.shovelLift=lift;this.shovelToss=toss;this.updateWorkerGaze(m,dt);
@@ -6150,25 +6205,27 @@ vWeatherFade=(.25+.75*winterGust)*(.25+.75*sin(snowMotion.y+winterTime*.45)*sin(
         travel=.25*sign*THREE.MathUtils.lerp(start,end,progress);
       }else{
         const phase=(motion.gait+(left?0:.5))%1;
-        swing=clamp((phase-.533)/.434,0,1);
+        swing=motion.clearing?clamp((phase-.533)/.434,0,1):clamp((phase-.558)/.416,0,1);
         travel=(.25-phase+smoothstep(0,1,swing))*motion.stride;
       }
       // Toe-off, clearance, then a gentler heel landing. Keep each support
       // point on the curved lane in world space while the body travels.
       const arc=Math.sin(Math.PI*swing);
-      const rise=(pivoting?.074:motion.clearing?.062:.087)*arc*arc*(1+.19*Math.cos(Math.PI*swing));
+      const rise=pivoting||motion.clearing
+        ? (pivoting?.074:.062)*arc*arc*(1+.19*Math.cos(Math.PI*swing))
+        : arc*(.043+.032*arc+.016*Math.cos(Math.PI*swing))*(left?.97:1.04);
       const localZ=foot.stanceZ+travel,localX=foot.stanceX+sign*arc*arc*(pivoting?.032:.011);
       const sin=Math.sin(yaw),cos=Math.cos(yaw);
       const x=motion.x+sin*localZ+cos*localX;
       const z=pivoting?motion.z+cos*localZ-sin*localX:routeZ(x)-sin*localX;
       foot.target.set(x,this.groundAt(x,z)+foot.soleHeight+rise,z);
-      foot.yaw=yaw;
+      foot.yaw=yaw+sign*.068*motion.drag;
       foot.upper.getWorldPosition(f.a);
       const lateral=(x-f.a.x)**2+(z-f.a.z)**2;
       const reachY=Math.sqrt(Math.max(.0001,(foot.maxReach-.006)**2-lateral));
       sink=Math.max(sink,f.a.y-foot.target.y-reachY);
       foot.lift=rise;
-      foot.roll=arc*Math.cos(Math.PI*swing)*(pivoting?.25:motion.clearing?.61:.88);
+      foot.roll=arc*Math.cos(Math.PI*swing)*(pivoting?.25:motion.clearing?.61:1.09);
     }
 
     // Lower the pelvis before solving either knee, so the second leg cannot
@@ -6617,7 +6674,14 @@ diffuseColor.a *= alpha * vFireworkAppearance.x;
     if(!tool)return;
     if(!this.riggedWorkerReady)tool.updateMatrixWorld(true);
     const edge=this.snowBladeEdgeWorld,scoop=this.snowScoop;
-    edge.set(0,this.riggedWorkerReady?-1.3:-1.2,.045).applyMatrix4(tool.matrixWorld);
+    if(this.riggedWorkerReady)edge.setFromMatrixPosition(this.scoopPivot.matrixWorld);
+    else edge.set(0,-1.2,.045).applyMatrix4(tool.matrixWorld);
+    if(motion.stage==='return'&&Math.abs(edge.x-(scoop.lastDragX??Infinity))>.057){
+      scoop.lastDragX=edge.x;
+      if(this.groundAt(edge.x,edge.z)+.25-this.pavementHeightAt(edge.x,edge.z)>.012){
+        this.snowTracks.stamp(edge.x,edge.z,bladeHalfWidth,.061,motion.yaw+motion.sweep,82);
+      }
+    }
     const key=motion.passIndex*1000+motion.index;
     if(motion.clearing&&key!==scoop.key){
       scoop.key=key;scoop.packets=0;scoop.volume=0;scoop.fill=0;
@@ -6649,11 +6713,11 @@ diffuseColor.a *= alpha * vFireworkAppearance.x;
     if(this.shovelSnowLoad){
       const mesh=this.shovelSnowLoad,scale=Math.cbrt(scoop.fill);
       mesh.scale.set(bladeHalfWidth*.89*scale,.234*scale,.159*scale);
-      mesh.position.set(.042*motion.unload,-.344+.008*scale,.029+.058*motion.unload);
+      mesh.position.set(.042*motion.unload,-.356,.006+.065*motion.unload);
       mesh.visible=scale>.025;
       // Track a fixed patch just above the cutting edge; shrinking the
       // visible snow must not introduce a false downward release velocity.
-      this.snowLoadWorld.set(0,.082,.073).applyMatrix4(this.scoopPivot.matrixWorld);
+      this.snowLoadWorld.set(0,.047,.049).applyMatrix4(this.scoopPivot.matrixWorld);
     }else this.snowLoadWorld.copy(edge);
     const gap=t-this.lastSnowLoadTime;
     if(this.lastSnowLoadTime>=0&&gap>0&&gap<.16){
