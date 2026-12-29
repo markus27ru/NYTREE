@@ -26,7 +26,7 @@ $boot = json_encode(['tracks' => $tracks, 'firstIndex' => $firstIndex], JSON_HEX
   <title>Зимняя сказка — новогодняя ночь</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2064%2064%22%3E%3Crect%20width%3D%2264%22%20height%3D%2264%22%20rx%3D%2214%22%20fill%3D%22%2303111b%22%2F%3E%3Cpath%20d%3D%22M32%206%2039%2024%2059%2025%2043%2038%2048%2058%2032%2047%2016%2058%2021%2038%205%2025%2025%2024Z%22%20fill%3D%22%23f5d27e%22%2F%3E%3C%2Fsvg%3E">
   <link rel="stylesheet" href="assets/css/react-three.css?v=<?= (int) filemtime(__DIR__ . '/assets/css/react-three.css') ?>">
-  <link rel="preload" as="fetch" crossorigin="anonymous" href="assets/models/winter-worker/WinterKeeper.glb?v=301b842f5744">
+  <link rel="preload" as="fetch" crossorigin="anonymous" href="assets/models/winter-worker/WinterKeeper.glb?v=4abfe35f7230">
   <script type="importmap">
     {"imports":{"react":"./assets/vendor/react-19.3.1/react.mjs","react-dom/client":"./assets/vendor/react-dom-19.3.1/client.mjs","three":"./assets/vendor/three-0.187.0/three.mjs","three/addons/":"./assets/vendor/three-0.187.0/addons/"}}
   </script>
